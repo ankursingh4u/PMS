@@ -1,0 +1,20 @@
+generator client {
+  provider = "prisma-client-js"
+  output   = "../generated"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Root tenant row. Every other table in the system carries hotel_id back to this.
+/// Full Setup/Rooms/Reception/etc. tables land in Phase 1 (see docs/spec.md Data model).
+model Hotel {
+  id        String   @id @default(uuid())
+  name      String
+  subdomain String   @unique
+  createdAt DateTime @default(now())
+
+  @@map("hotel")
+}
