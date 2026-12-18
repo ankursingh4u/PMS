@@ -8,6 +8,14 @@ import { splitGst } from "@hotel-suite/shared";
 import { TenantPrismaService } from "../tenant/tenant-prisma.service";
 import { ActivityLogService } from "../activity-log/activity-log.service";
 import { InvoiceService } from "../invoices/invoice.service";
+import {
+  JournalService,
+  BusinessDayService,
+  ACCOUNT_CODES,
+  cashOrBankAccount,
+  revenueAccountForCategory,
+  signedLine,
+} from "../accounting";
 import { AddFolioLineDto } from "./dto/add-folio-line.dto";
 import { VoidLineDto } from "./dto/void-line.dto";
 import { AddPaymentDto } from "./dto/add-payment.dto";
@@ -18,7 +26,9 @@ export class FolioService {
   constructor(
     private readonly db: TenantPrismaService,
     private readonly activityLog: ActivityLogService,
-    private readonly invoices: InvoiceService
+    private readonly invoices: InvoiceService,
+    private readonly journal: JournalService,
+    private readonly businessDay: BusinessDayService
   ) {}
 
   /** charges net of discounts/reversals, paid, refunded — never a cached number, always summed fresh. */
@@ -59,7 +69,7 @@ export class FolioService {
   }
 
   async addLine(folioId: string, dto: AddFolioLineDto, userId: string) {
-    await this.requireOpenFolio(folioId);
+    const folio = await this.requireOpenFolio(folioId);
 
     let ratePercent = 0;
     if (dto.taxRateId) {
@@ -71,35 +81,56 @@ export class FolioService {
 
     const signedAmount = dto.lineType === "discount" ? -Math.abs(dto.amountPaise) : Math.abs(dto.amountPaise);
     const split = splitGst(signedAmount, ratePercent, false);
+    const businessDate = await this.businessDay.getCurrentDate();
 
-    // hotelId is injected by TenantPrismaService's extension at runtime.
-    const line = await this.db.client.folioLine.create({
-      data: {
-        folioId,
-        lineType: dto.lineType,
-        chargeCategory: dto.chargeCategory,
+    const line = await this.db.transaction(async (tx) => {
+      const created = await tx.folioLine.create({
+        data: {
+          hotelId: folio.hotelId,
+          folioId,
+          lineType: dto.lineType,
+          chargeCategory: dto.chargeCategory,
+          description: dto.description,
+          taxableAmount: split.taxableAmount,
+          taxRatePercent: ratePercent || null,
+          cgstAmount: split.cgst,
+          sgstAmount: split.sgst,
+          igstAmount: split.igst,
+          grossAmount: split.total,
+          reasonCodeId: dto.reasonCodeId,
+          reasonNote: dto.reasonNote,
+          postedByUserId: userId,
+        },
+      });
+
+      await this.journal.post(tx, folio.hotelId, {
+        businessDate,
         description: dto.description,
-        taxableAmount: split.taxableAmount,
-        taxRatePercent: ratePercent || null,
-        cgstAmount: split.cgst,
-        sgstAmount: split.sgst,
-        igstAmount: split.igst,
-        grossAmount: split.total,
-        reasonCodeId: dto.reasonCodeId,
-        reasonNote: dto.reasonNote,
-        postedByUserId: userId,
-      } as any,
+        sourceType: "folio_line",
+        sourceId: created.id,
+        lines: [
+          signedLine(ACCOUNT_CODES.ACCOUNTS_RECEIVABLE, split.total, "debit"),
+          signedLine(revenueAccountForCategory(dto.chargeCategory), split.taxableAmount, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_CGST, split.cgst, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_SGST, split.sgst, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_IGST, split.igst, "credit"),
+        ],
+      });
+
+      await this.activityLog.recordTx(tx, folio.hotelId, {
+        action: "create",
+        entityType: "folio_line",
+        entityId: created.id,
+        after: created,
+      });
+      return created;
     });
-    await this.activityLog.record({
-      action: "create",
-      entityType: "folio_line",
-      entityId: line.id,
-      after: line,
-    });
+
     return line;
   }
 
   async voidLine(folioId: string, lineId: string, dto: VoidLineDto, userId: string) {
+    const businessDate = await this.businessDay.getCurrentDate();
     return this.db.transaction(async (tx) => {
       const folioRows = await tx.$queryRaw<any[]>`SELECT * FROM folio WHERE id = ${folioId} FOR UPDATE`;
       const folioRow = folioRows[0];
@@ -138,6 +169,20 @@ export class FolioService {
         throw e;
       }
 
+      await this.journal.post(tx, folioRow.hotel_id, {
+        businessDate,
+        description: `VOID: ${line.description}`,
+        sourceType: "folio_line",
+        sourceId: reversal.id,
+        lines: [
+          signedLine(ACCOUNT_CODES.ACCOUNTS_RECEIVABLE, -line.grossAmount, "debit"),
+          signedLine(revenueAccountForCategory(line.chargeCategory), -line.taxableAmount, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_CGST, -line.cgstAmount, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_SGST, -line.sgstAmount, "credit"),
+          signedLine(ACCOUNT_CODES.GST_OUTPUT_IGST, -line.igstAmount, "credit"),
+        ],
+      });
+
       await this.activityLog.recordTx(tx, folioRow.hotel_id, {
         action: "void",
         entityType: "folio_line",
@@ -151,50 +196,88 @@ export class FolioService {
   }
 
   async addPayment(folioId: string, dto: AddPaymentDto, userId: string) {
-    await this.requireOpenFolio(folioId);
-    // hotelId is injected by TenantPrismaService's extension at runtime.
-    const payment = await this.db.client.payment.create({
-      data: {
-        folioId,
-        amountPaise: dto.amountPaise,
-        method: dto.method,
-        reference: dto.reference,
-        recordedByUserId: userId,
-      } as any,
+    const folio = await this.requireOpenFolio(folioId);
+    const businessDate = await this.businessDay.getCurrentDate();
+
+    const payment = await this.db.transaction(async (tx) => {
+      const created = await tx.payment.create({
+        data: {
+          hotelId: folio.hotelId,
+          folioId,
+          amountPaise: dto.amountPaise,
+          method: dto.method,
+          reference: dto.reference,
+          recordedByUserId: userId,
+        },
+      });
+
+      await this.journal.post(tx, folio.hotelId, {
+        businessDate,
+        description: `Payment (${dto.method})`,
+        sourceType: "payment",
+        sourceId: created.id,
+        lines: [
+          { accountCode: cashOrBankAccount(dto.method), debitPaise: dto.amountPaise },
+          { accountCode: ACCOUNT_CODES.ACCOUNTS_RECEIVABLE, creditPaise: dto.amountPaise },
+        ],
+      });
+
+      await this.activityLog.recordTx(tx, folio.hotelId, {
+        action: "create",
+        entityType: "payment",
+        entityId: created.id,
+        after: created,
+      });
+      return created;
     });
-    await this.activityLog.record({
-      action: "create",
-      entityType: "payment",
-      entityId: payment.id,
-      after: payment,
-    });
+
     return payment;
   }
 
   async addRefund(folioId: string, dto: AddRefundDto, userId: string) {
-    await this.requireOpenFolio(folioId);
+    const folio = await this.requireOpenFolio(folioId);
+    let refundMethod: string = "cash";
     if (dto.paymentId) {
       const payment = await this.db.client.payment.findUnique({ where: { id: dto.paymentId } });
       if (!payment || payment.folioId !== folioId) throw new NotFoundException("Payment not found");
+      refundMethod = payment.method;
     }
-    // hotelId is injected by TenantPrismaService's extension at runtime.
-    const refund = await this.db.client.refund.create({
-      data: {
-        folioId,
-        paymentId: dto.paymentId,
-        amountPaise: dto.amountPaise,
-        reasonCodeId: dto.reasonCodeId,
-        reasonNote: dto.reasonNote,
-        recordedByUserId: userId,
-      } as any,
+    const businessDate = await this.businessDay.getCurrentDate();
+
+    const refund = await this.db.transaction(async (tx) => {
+      const created = await tx.refund.create({
+        data: {
+          hotelId: folio.hotelId,
+          folioId,
+          paymentId: dto.paymentId,
+          amountPaise: dto.amountPaise,
+          reasonCodeId: dto.reasonCodeId,
+          reasonNote: dto.reasonNote,
+          recordedByUserId: userId,
+        },
+      });
+
+      await this.journal.post(tx, folio.hotelId, {
+        businessDate,
+        description: `Refund: ${dto.reasonNote}`,
+        sourceType: "refund",
+        sourceId: created.id,
+        lines: [
+          { accountCode: ACCOUNT_CODES.ACCOUNTS_RECEIVABLE, debitPaise: dto.amountPaise },
+          { accountCode: cashOrBankAccount(refundMethod), creditPaise: dto.amountPaise },
+        ],
+      });
+
+      await this.activityLog.recordTx(tx, folio.hotelId, {
+        action: "create",
+        entityType: "refund",
+        entityId: created.id,
+        after: created,
+        reason: dto.reasonNote,
+      });
+      return created;
     });
-    await this.activityLog.record({
-      action: "create",
-      entityType: "refund",
-      entityId: refund.id,
-      after: refund,
-      reason: dto.reasonNote,
-    });
+
     return refund;
   }
 
@@ -237,6 +320,24 @@ export class FolioService {
           where: { id: night.id },
           data: { postedFolioLineId: line.id },
         });
+
+        // Dated to the night itself, not "today" — several back-charged
+        // nights can post in one call, and each keeps its own business day's
+        // books balanced.
+        await this.journal.post(tx, reservation.hotelId, {
+          businessDate: night.stayDate,
+          description: line.description,
+          sourceType: "folio_line",
+          sourceId: line.id,
+          lines: [
+            signedLine(ACCOUNT_CODES.ACCOUNTS_RECEIVABLE, split.total, "debit"),
+            signedLine(ACCOUNT_CODES.ROOM_REVENUE, split.taxableAmount, "credit"),
+            signedLine(ACCOUNT_CODES.GST_OUTPUT_CGST, split.cgst, "credit"),
+            signedLine(ACCOUNT_CODES.GST_OUTPUT_SGST, split.sgst, "credit"),
+            signedLine(ACCOUNT_CODES.GST_OUTPUT_IGST, split.igst, "credit"),
+          ],
+        });
+
         posted.push(line);
       }
 

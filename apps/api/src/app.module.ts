@@ -27,6 +27,12 @@ import { BillModule } from "./bills/bill.module";
 import { PrinterModule } from "./printers/printer.module";
 import { QrTokenModule } from "./qr/qr-token.module";
 import { PublicOrderModule } from "./public/public-order.module";
+import { StoreModule } from "./store/store.module";
+import { PurchaseOrderModule } from "./purchase-orders/purchase-order.module";
+import { StockModule } from "./stock/stock.module";
+import { AccountsModule } from "./accounts-api/accounts.module";
+import { NightAuditModule } from "./night-audit/night-audit.module";
+import { ReportsModule } from "./reports/reports.module";
 
 @Module({
   imports: [
@@ -54,6 +60,12 @@ import { PublicOrderModule } from "./public/public-order.module";
     PrinterModule,
     QrTokenModule,
     PublicOrderModule,
+    StoreModule,
+    PurchaseOrderModule,
+    StockModule,
+    AccountsModule,
+    NightAuditModule,
+    ReportsModule,
   ],
   providers: [
     // Order matters: tenant resolved -> token checked against it -> permission grants loaded.

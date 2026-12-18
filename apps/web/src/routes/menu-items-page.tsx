@@ -40,6 +40,15 @@ interface MenuItem {
   active: boolean;
   modifierGroups: ModifierGroup[];
 }
+interface StoreItem {
+  id: string;
+  name: string;
+  unit: string;
+}
+interface RecipeLineRow {
+  itemId: string;
+  quantityPerServing: number;
+}
 
 interface FormState {
   categoryId: string;
@@ -72,6 +81,7 @@ export function MenuItemsPage() {
     enabled: !!outletId,
   });
   const { data: taxRates } = useQuery<TaxRate[]>({ queryKey: ["resource", "/tax-rates"], queryFn: () => api.get("/tax-rates") });
+  const { data: storeItems } = useQuery<StoreItem[]>({ queryKey: ["resource", "/items"], queryFn: () => api.get("/items") });
 
   const itemsQueryKey = ["resource", "/menu/items", outletId];
   const { data: items, isLoading } = useQuery<MenuItem[]>({
@@ -84,8 +94,18 @@ export function MenuItemsPage() {
   const [showForm, setShowForm] = useState(false);
   const [form, setForm] = useState<FormState>(EMPTY_FORM);
   const [formError, setFormError] = useState<string | null>(null);
+  const [recipeLines, setRecipeLines] = useState<RecipeLineRow[]>([]);
+  const [recipeError, setRecipeError] = useState<string | null>(null);
 
   const invalidate = () => queryClient.invalidateQueries({ queryKey: itemsQueryKey });
+
+  const recipeMutation = useMutation({
+    mutationFn: () =>
+      api.patch(`/menu-items/${editingId}/recipe`, {
+        lines: recipeLines.filter((l) => l.itemId).map((l) => ({ itemId: l.itemId, quantityPerServing: Number(l.quantityPerServing) })),
+      }),
+    onError: (e: Error) => setRecipeError(e.message),
+  });
 
   const saveMutation = useMutation({
     mutationFn: () => {
@@ -108,10 +128,12 @@ export function MenuItemsPage() {
     setEditingId(null);
     setForm({ ...EMPTY_FORM, categoryId: categories?.[0]?.id ?? "" });
     setFormError(null);
+    setRecipeLines([]);
+    setRecipeError(null);
     setShowForm(true);
   }
 
-  function openEdit(item: MenuItem) {
+  async function openEdit(item: MenuItem) {
     setEditingId(item.id);
     setForm({
       categoryId: item.categoryId,
@@ -128,7 +150,10 @@ export function MenuItemsPage() {
       })),
     });
     setFormError(null);
+    setRecipeError(null);
     setShowForm(true);
+    const existing = await api.get(`/menu-items/${item.id}/recipe`);
+    setRecipeLines(existing.map((l: any) => ({ itemId: l.itemId, quantityPerServing: Number(l.quantityPerServing) })));
   }
 
   function closeForm() {
@@ -136,6 +161,18 @@ export function MenuItemsPage() {
     setEditingId(null);
     setForm(EMPTY_FORM);
     setFormError(null);
+    setRecipeLines([]);
+    setRecipeError(null);
+  }
+
+  function addRecipeLine() {
+    setRecipeLines((prev) => [...prev, { itemId: "", quantityPerServing: 0 }]);
+  }
+  function updateRecipeLine(index: number, patch: Partial<RecipeLineRow>) {
+    setRecipeLines((prev) => prev.map((l, i) => (i === index ? { ...l, ...patch } : l)));
+  }
+  function removeRecipeLine(index: number) {
+    setRecipeLines((prev) => prev.filter((_, i) => i !== index));
   }
 
   function handleSubmit(e: FormEvent) {
@@ -317,6 +354,48 @@ export function MenuItemsPage() {
               </div>
             ))}
           </div>
+
+          {editingId && (
+            <div className="flex flex-col gap-2 rounded-md border border-border p-3">
+              <div className="flex items-center justify-between">
+                <span className="text-sm font-medium">Recipe (ingredients consumed per serving)</span>
+                <Button type="button" variant="outline" size="sm" onClick={addRecipeLine}>
+                  Add ingredient
+                </Button>
+              </div>
+              {recipeLines.map((line, i) => (
+                <div key={i} className="flex items-center gap-2">
+                  <select
+                    className="flex-1 rounded-md border border-input bg-background p-1 text-sm"
+                    value={line.itemId}
+                    onChange={(e) => updateRecipeLine(i, { itemId: e.target.value })}
+                  >
+                    <option value="">Ingredient...</option>
+                    {(storeItems ?? []).map((it) => (
+                      <option key={it.id} value={it.id}>
+                        {it.name} ({it.unit})
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    step="0.001"
+                    className="w-28 rounded-md border border-input bg-background p-1 text-sm"
+                    placeholder="Qty/serving"
+                    value={line.quantityPerServing}
+                    onChange={(e) => updateRecipeLine(i, { quantityPerServing: Number(e.target.value) })}
+                  />
+                  <Button type="button" variant="ghost" size="sm" onClick={() => removeRecipeLine(i)}>
+                    ×
+                  </Button>
+                </div>
+              ))}
+              {recipeError && <p className="text-sm text-destructive">{recipeError}</p>}
+              <Button type="button" variant="outline" size="sm" disabled={recipeMutation.isPending} onClick={() => recipeMutation.mutate()}>
+                Save recipe
+              </Button>
+            </div>
+          )}
 
           {formError && <p className="text-sm text-destructive">{formError}</p>}
 

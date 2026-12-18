@@ -2,6 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from "@nestjs/comm
 import { splitGst } from "@hotel-suite/shared";
 import { TenantPrismaService } from "../tenant/tenant-prisma.service";
 import { ActivityLogService } from "../activity-log/activity-log.service";
+import { JournalService, BusinessDayService, ACCOUNT_CODES, cashOrBankAccount } from "../accounting";
+import type { JournalLineInput } from "../accounting";
 import { SettleBillDto } from "./dto/settle-bill.dto";
 
 function scalePaise(amount: number, ratio: number) {
@@ -12,7 +14,9 @@ function scalePaise(amount: number, ratio: number) {
 export class BillService {
   constructor(
     private readonly db: TenantPrismaService,
-    private readonly activityLog: ActivityLogService
+    private readonly activityLog: ActivityLogService,
+    private readonly journal: JournalService,
+    private readonly businessDay: BusinessDayService
   ) {}
 
   async findOne(id: string) {
@@ -116,6 +120,7 @@ export class BillService {
    * postNightlyCharges.
    */
   async settle(billId: string, dto: SettleBillDto, userId: string) {
+    const businessDate = await this.businessDay.getCurrentDate();
     return this.db.transaction(async (tx) => {
       const billRows = await tx.$queryRaw<any[]>`SELECT * FROM bill WHERE id = ${billId} FOR UPDATE`;
       const billRow = billRows[0];
@@ -182,6 +187,28 @@ export class BillService {
       const after = await tx.bill.update({
         where: { id: billId },
         data: { status: "settled", settledAt: new Date(), postedFolioLineId: postedFolioLineId ?? undefined },
+      });
+
+      // One journal entry for the whole settle action: a debit per payment
+      // method (room_charge debits AR — the same account the posted
+      // FolioLine above already debits, so settling never double-posts
+      // revenue), credited to F&B Revenue + GST at the bill's full totals.
+      const debitLines: JournalLineInput[] = dto.payments.map((p) => ({
+        accountCode: p.method === "room_charge" ? ACCOUNT_CODES.ACCOUNTS_RECEIVABLE : cashOrBankAccount(p.method),
+        debitPaise: p.amountPaise,
+      }));
+      await this.journal.post(tx, billRow.hotel_id, {
+        businessDate,
+        description: `Bill ${billRow.bill_number} settled`,
+        sourceType: "bill_settle",
+        sourceId: billId,
+        lines: [
+          ...debitLines,
+          { accountCode: ACCOUNT_CODES.FB_REVENUE, creditPaise: billRow.taxable_amount },
+          { accountCode: ACCOUNT_CODES.GST_OUTPUT_CGST, creditPaise: billRow.cgst_amount },
+          { accountCode: ACCOUNT_CODES.GST_OUTPUT_SGST, creditPaise: billRow.sgst_amount },
+          { accountCode: ACCOUNT_CODES.GST_OUTPUT_IGST, creditPaise: billRow.igst_amount },
+        ],
       });
 
       // Receipt print job, routed via the outlet's "other" station if configured — best-effort, skipped if unrouted.

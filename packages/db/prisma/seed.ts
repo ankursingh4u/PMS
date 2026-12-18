@@ -27,12 +27,20 @@ const PERMISSIONS = [
   { key: "pos.void", label: "Void order items and bills", module: "restaurant" },
   { key: "kitchen.view", label: "View the kitchen display", module: "restaurant" },
   { key: "printer.manage", label: "Manage printers and printer routes", module: "restaurant" },
+  { key: "item.manage", label: "Manage items", module: "store" },
+  { key: "store.manage", label: "Manage stores", module: "store" },
+  { key: "vendor.manage", label: "Manage vendors", module: "store" },
+  { key: "purchase.manage", label: "Manage purchase orders and goods receipts", module: "store" },
+  { key: "stock.manage", label: "Manage stock issues, wastage and recipes", module: "store" },
+  { key: "accounts.manage", label: "Manage vendor bills, payments and cashier shifts", module: "accounts" },
+  { key: "night_audit.run", label: "Run night audit", module: "accounts" },
+  { key: "reports.view", label: "View GST, P&L and dashboard reports", module: "accounts" },
 ];
 
 const SYSTEM_ROLES: { name: string; isSystem: boolean; permissionKeys: string[] }[] = [
   { name: "Owner", isSystem: true, permissionKeys: PERMISSIONS.map((p) => p.key) },
   { name: "Front Desk", isSystem: true, permissionKeys: [] },
-  { name: "Cashier", isSystem: true, permissionKeys: [] },
+  { name: "Cashier", isSystem: true, permissionKeys: ["accounts.manage", "pos.operate"] },
   { name: "Captain", isSystem: true, permissionKeys: ["pos.operate", "kitchen.view"] },
 ];
 
@@ -182,6 +190,36 @@ async function main() {
         create: { hotelId: hotel.id, code: rc.code, label: rc.label, module: rc.module },
       });
     }
+
+    const CHART_OF_ACCOUNTS = [
+      { code: "1000", name: "Cash", type: "asset" },
+      { code: "1010", name: "Bank", type: "asset" },
+      { code: "1100", name: "Accounts Receivable", type: "asset" },
+      { code: "1200", name: "Inventory Asset", type: "asset" },
+      { code: "2000", name: "Accounts Payable", type: "liability" },
+      { code: "4000", name: "Room Revenue", type: "revenue" },
+      { code: "4100", name: "F&B Revenue", type: "revenue" },
+      { code: "4200", name: "Other Revenue", type: "revenue" },
+      { code: "2100", name: "GST Output CGST", type: "liability" },
+      { code: "2110", name: "GST Output SGST", type: "liability" },
+      { code: "2120", name: "GST Output IGST", type: "liability" },
+      { code: "5000", name: "COGS (Food Cost)", type: "expense" },
+      { code: "5100", name: "Wastage Expense", type: "expense" },
+      { code: "5200", name: "Cash Short/Over", type: "expense" },
+    ];
+    for (const acc of CHART_OF_ACCOUNTS) {
+      await prisma.account.upsert({
+        where: { hotelId_code: { hotelId: hotel.id, code: acc.code } },
+        update: {},
+        create: { hotelId: hotel.id, code: acc.code, name: acc.name, type: acc.type as any },
+      });
+    }
+
+    await prisma.businessDay.upsert({
+      where: { hotelId_date: { hotelId: hotel.id, date: new Date(new Date().toISOString().slice(0, 10)) } },
+      update: {},
+      create: { hotelId: hotel.id, date: new Date(new Date().toISOString().slice(0, 10)) },
+    });
 
     const floorIds: string[] = [];
     for (const [index, floorName] of hotelSeed.floors.entries()) {

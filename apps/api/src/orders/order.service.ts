@@ -1,7 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { ClsService } from "nestjs-cls";
+import { Prisma } from "@hotel-suite/db";
 import { TenantPrismaService } from "../tenant/tenant-prisma.service";
 import { ActivityLogService } from "../activity-log/activity-log.service";
+import { JournalService, BusinessDayService, ACCOUNT_CODES } from "../accounting";
+import { StockLedgerService } from "../stock/stock-ledger.service";
+import type { StockMove } from "../stock/stock-ledger.service";
 import { CreateOrderDto } from "./dto/create-order.dto";
 import { AddOrderItemDto } from "./dto/add-order-item.dto";
 
@@ -24,7 +28,10 @@ export class OrderService {
   constructor(
     private readonly db: TenantPrismaService,
     private readonly activityLog: ActivityLogService,
-    private readonly cls: ClsService
+    private readonly cls: ClsService,
+    private readonly journal: JournalService,
+    private readonly businessDay: BusinessDayService,
+    private readonly stockLedger: StockLedgerService
   ) {}
 
   list(outletId?: string, status?: string) {
@@ -197,6 +204,77 @@ export class OrderService {
   }
 
   /**
+   * For each newly-fired item with recipe lines, consumes the matching
+   * ingredient quantity from that ingredient's default store and posts one
+   * GL entry (Dr COGS, Cr Inventory Asset) for the whole KOT — gated by
+   * OrderItem.stockPosted, same "posted exactly once" shape as every other
+   * idempotent posting in this codebase. An item with no recipe, or whose
+   * ingredient has no defaultStoreId configured, is skipped gracefully —
+   * recipe-driven costing is additive, never a reason to block a KOT.
+   */
+  private async postRecipeConsumption(
+    tx: Prisma.TransactionClient,
+    hotelId: string,
+    businessDate: Date,
+    kotId: string,
+    items: { id: string; menuItemId: string; quantity: number }[]
+  ) {
+    const recipeLines = await tx.recipeLine.findMany({
+      where: { menuItemId: { in: items.map((i) => i.menuItemId) } },
+      include: { item: true },
+    });
+
+    await tx.orderItem.updateMany({
+      where: { id: { in: items.map((i) => i.id) } },
+      data: { stockPosted: true },
+    });
+    if (!recipeLines.length) return;
+
+    const linesByMenuItem = new Map<string, typeof recipeLines>();
+    for (const line of recipeLines) {
+      linesByMenuItem.set(line.menuItemId, [...(linesByMenuItem.get(line.menuItemId) ?? []), line]);
+    }
+
+    const moves: StockMove[] = [];
+    let totalCostPaise = 0;
+
+    for (const item of items) {
+      const lines = linesByMenuItem.get(item.menuItemId);
+      if (!lines?.length) continue;
+      for (const line of lines) {
+        if (!line.item.defaultStoreId) continue; // not tracked — skip gracefully
+        const quantity = Number(line.quantityPerServing) * item.quantity;
+        moves.push({
+          storeId: line.item.defaultStoreId,
+          itemId: line.itemId,
+          entryType: "consumption",
+          quantity: -quantity,
+          referenceType: "order_item",
+          referenceId: item.id,
+        });
+        const unitCostPaise = await this.stockLedger.getWeightedAverageCostPaise(line.itemId);
+        totalCostPaise += Math.round(unitCostPaise * quantity);
+      }
+    }
+    if (!moves.length) return;
+
+    await this.stockLedger.postMany(tx, hotelId, moves);
+
+    if (totalCostPaise > 0) {
+      await this.journal.post(tx, hotelId, {
+        businessDate,
+        description: "Recipe-driven stock consumption",
+        sourceType: "kot",
+        sourceId: kotId,
+        lines: [
+          { accountCode: ACCOUNT_CODES.COGS, debitPaise: totalCostPaise },
+          { accountCode: ACCOUNT_CODES.INVENTORY_ASSET, creditPaise: totalCostPaise },
+        ],
+      });
+    }
+  }
+
+  /**
    * Fires a KOT and routes print jobs by station. Idempotent against retries:
    * only ever selects OrderItem rows still `new`, so firing twice (e.g. a
    * captain-app retry after a dropped connection) finds nothing left to fire
@@ -211,6 +289,7 @@ export class OrderService {
     if (order.status === "cancelled") {
       throw new BadRequestException("Cannot fire a KOT on a cancelled order");
     }
+    const businessDate = await this.businessDay.getCurrentDate();
 
     const result = await this.db.transaction(async (tx) => {
       // Locks the order row so two overlapping fire() calls on the same
@@ -248,6 +327,8 @@ export class OrderService {
         where: { id: { in: newItems.map((i) => i.id) } },
         data: { kotId: kot.id, status: "fired" },
       });
+
+      await this.postRecipeConsumption(tx, order.hotelId, businessDate, kot.id, newItems);
 
       await tx.order.update({ where: { id: orderId }, data: { status: "preparing" } });
 

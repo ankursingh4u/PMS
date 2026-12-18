@@ -71,6 +71,25 @@ model Hotel {
   printers           Printer[]
   printerRoutes      PrinterRoute[]
   printJobs          PrintJob[]
+  stores             Store[]
+  items              Item[]
+  vendors            Vendor[]
+  purchaseOrders     PurchaseOrder[]
+  purchaseOrderLines PurchaseOrderLine[]
+  goodsReceipts      GoodsReceipt[]
+  goodsReceiptLines  GoodsReceiptLine[]
+  stockIssues        StockIssue[]
+  stockIssueLines    StockIssueLine[]
+  wastages           Wastage[]
+  recipeLines        RecipeLine[]
+  stockLedgerEntries StockLedgerEntry[]
+  accounts           Account[]
+  journalEntries     JournalEntry[]
+  journalLines       JournalLine[]
+  vendorBills        VendorBill[]
+  vendorPayments     VendorPayment[]
+  cashierShifts      CashierShift[]
+  businessDays       BusinessDay[]
 
   @@map("hotel")
 }
@@ -91,16 +110,22 @@ model User {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  userRoles            UserRole[]
-  activityLogs         ActivityLog[]
-  postedFolioLines     FolioLine[]
-  recordedPayments     Payment[]
-  recordedRefunds      Refund[]
-  createdInvoices      Invoice[]
-  createdCreditNotes   CreditNote[]
-  createdOrders        Order[]
-  firedKots            Kot[]
-  recordedBillPayments BillPayment[]
+  userRoles              UserRole[]
+  activityLogs           ActivityLog[]
+  postedFolioLines       FolioLine[]
+  recordedPayments       Payment[]
+  recordedRefunds        Refund[]
+  createdInvoices        Invoice[]
+  createdCreditNotes     CreditNote[]
+  createdOrders          Order[]
+  firedKots              Kot[]
+  recordedBillPayments   BillPayment[]
+  receivedGoodsReceipts  GoodsReceipt[]
+  issuedStockIssues      StockIssue[]
+  recordedWastages       Wastage[]
+  recordedVendorPayments VendorPayment[]
+  cashierShifts          CashierShift[]
+  closedBusinessDays     BusinessDay[]
 
   @@unique([hotelId, email])
   @@map("user")
@@ -704,6 +729,7 @@ model MenuItem {
 
   modifierGroups ModifierGroup[]
   orderItems     OrderItem[]
+  recipeLines    RecipeLine[]
 
   @@index([hotelId, outletId])
   @@map("menu_item")
@@ -821,6 +847,11 @@ model OrderItem {
   status             OrderItemStatus @default(new)
   kotId              String?         @map("kot_id")
   kot                Kot?            @relation(fields: [kotId], references: [id])
+  /// Set true the moment recipe-driven stock consumption + COGS post for this
+  /// item (Phase 4) — same "posted exactly once" guard shape as
+  /// ReservationNight/Bill's postedFolioLineId, a boolean here since one item
+  /// can touch several RecipeLines (several StockLedgerEntry rows) at once.
+  stockPosted        Boolean         @default(false) @map("stock_posted")
   createdAt          DateTime        @default(now()) @map("created_at")
 
   modifiers OrderItemModifier[]
@@ -1043,4 +1074,427 @@ model PrintJob {
 
   @@index([hotelId, status])
   @@map("print_job")
+}
+
+// -----------------------------------------------------------------------------
+// Phase 4: store and accounts
+// -----------------------------------------------------------------------------
+
+enum StoreType {
+  main
+  kitchen
+  bar
+  housekeeping
+
+  @@map("store_type")
+}
+
+model Store {
+  id      String    @id @default(uuid())
+  hotelId String    @map("hotel_id")
+  hotel   Hotel     @relation(fields: [hotelId], references: [id])
+  name    String
+  type    StoreType
+
+  items              Item[]
+  purchaseOrders     PurchaseOrder[]
+  goodsReceipts      GoodsReceipt[]
+  issuesFrom         StockIssue[]       @relation("StockIssueFrom")
+  issuesTo           StockIssue[]       @relation("StockIssueTo")
+  wastages           Wastage[]
+  stockLedgerEntries StockLedgerEntry[]
+
+  @@unique([hotelId, name])
+  @@map("store")
+}
+
+/// unit is a plain string (e.g. "kg", "piece") for Phase 4 — a full
+/// unit-conversion table is a real feature but not one the acceptance check
+/// ("stock matches a manual count") requires; standardize one unit per item.
+model Item {
+  id             String  @id @default(uuid())
+  hotelId        String  @map("hotel_id")
+  hotel          Hotel   @relation(fields: [hotelId], references: [id])
+  name           String
+  unit           String
+  category       String?
+  defaultStoreId String? @map("default_store_id")
+  defaultStore   Store?  @relation(fields: [defaultStoreId], references: [id])
+  active         Boolean @default(true)
+
+  purchaseOrderLines PurchaseOrderLine[]
+  goodsReceiptLines  GoodsReceiptLine[]
+  stockIssueLines    StockIssueLine[]
+  wastages           Wastage[]
+  recipeLines        RecipeLine[]
+  stockLedgerEntries StockLedgerEntry[]
+
+  @@index([hotelId])
+  @@map("item")
+}
+
+model Vendor {
+  id      String  @id @default(uuid())
+  hotelId String  @map("hotel_id")
+  hotel   Hotel   @relation(fields: [hotelId], references: [id])
+  name    String
+  phone   String?
+  email   String?
+  gstin   String?
+
+  purchaseOrders PurchaseOrder[]
+  goodsReceipts  GoodsReceipt[]
+  vendorBills    VendorBill[]
+
+  @@index([hotelId])
+  @@map("vendor")
+}
+
+enum PurchaseOrderStatus {
+  draft
+  sent
+  received
+  cancelled
+
+  @@map("purchase_order_status")
+}
+
+model PurchaseOrder {
+  id        String              @id @default(uuid())
+  hotelId   String              @map("hotel_id")
+  hotel     Hotel               @relation(fields: [hotelId], references: [id])
+  vendorId  String              @map("vendor_id")
+  vendor    Vendor              @relation(fields: [vendorId], references: [id])
+  storeId   String              @map("store_id")
+  store     Store               @relation(fields: [storeId], references: [id])
+  status    PurchaseOrderStatus @default(draft)
+  orderedAt DateTime            @default(now()) @map("ordered_at")
+
+  lines         PurchaseOrderLine[]
+  goodsReceipts GoodsReceipt[]
+
+  @@map("purchase_order")
+}
+
+/// receivedQuantity accumulates across possibly-partial goods receipts — a PO
+/// is fully received once every line's receivedQuantity >= quantity.
+model PurchaseOrderLine {
+  id                 String        @id @default(uuid())
+  hotelId            String        @map("hotel_id")
+  hotel              Hotel         @relation(fields: [hotelId], references: [id])
+  purchaseOrderId    String        @map("purchase_order_id")
+  purchaseOrder      PurchaseOrder @relation(fields: [purchaseOrderId], references: [id])
+  itemId             String        @map("item_id")
+  item               Item          @relation(fields: [itemId], references: [id])
+  quantity           Decimal       @db.Decimal(12, 3)
+  expectedPricePaise Int           @map("expected_price_paise")
+  receivedQuantity   Decimal       @default(0) @map("received_quantity") @db.Decimal(12, 3)
+
+  goodsReceiptLines GoodsReceiptLine[]
+
+  @@map("purchase_order_line")
+}
+
+/// Creating a GoodsReceipt is one transaction: posts one StockLedgerEntry per
+/// line (entryType: receipt), updates the matching PurchaseOrderLine's
+/// receivedQuantity, creates the linked VendorBill, and posts the GL entry
+/// (Dr Inventory Asset, Cr Accounts Payable) — the vendor bill IS the GRN's
+/// financial trigger in Phase 4's scope, no separate GRIR clearing account.
+model GoodsReceipt {
+  id               String         @id @default(uuid())
+  hotelId          String         @map("hotel_id")
+  hotel            Hotel          @relation(fields: [hotelId], references: [id])
+  purchaseOrderId  String?        @map("purchase_order_id")
+  purchaseOrder    PurchaseOrder? @relation(fields: [purchaseOrderId], references: [id])
+  vendorId         String         @map("vendor_id")
+  vendor           Vendor         @relation(fields: [vendorId], references: [id])
+  storeId          String         @map("store_id")
+  store            Store          @relation(fields: [storeId], references: [id])
+  receivedByUserId String?        @map("received_by_user_id")
+  receivedByUser   User?          @relation(fields: [receivedByUserId], references: [id])
+  receivedAt       DateTime       @default(now()) @map("received_at")
+
+  lines      GoodsReceiptLine[]
+  vendorBill VendorBill?
+
+  @@map("goods_receipt")
+}
+
+model GoodsReceiptLine {
+  id                  String             @id @default(uuid())
+  hotelId             String             @map("hotel_id")
+  hotel               Hotel              @relation(fields: [hotelId], references: [id])
+  goodsReceiptId      String             @map("goods_receipt_id")
+  goodsReceipt        GoodsReceipt       @relation(fields: [goodsReceiptId], references: [id])
+  purchaseOrderLineId String?            @map("purchase_order_line_id")
+  purchaseOrderLine   PurchaseOrderLine? @relation(fields: [purchaseOrderLineId], references: [id])
+  itemId              String             @map("item_id")
+  item                Item               @relation(fields: [itemId], references: [id])
+  quantity            Decimal            @db.Decimal(12, 3)
+  pricePaise          Int                @map("price_paise")
+
+  @@map("goods_receipt_line")
+}
+
+/// toStoreId null means issued out of the system entirely (e.g. to
+/// housekeeping use), not a store-to-store transfer — posts a single `issue`
+/// ledger entry rather than a transfer_out/transfer_in pair.
+model StockIssue {
+  id             String   @id @default(uuid())
+  hotelId        String   @map("hotel_id")
+  hotel          Hotel    @relation(fields: [hotelId], references: [id])
+  fromStoreId    String   @map("from_store_id")
+  fromStore      Store    @relation("StockIssueFrom", fields: [fromStoreId], references: [id])
+  toStoreId      String?  @map("to_store_id")
+  toStore        Store?   @relation("StockIssueTo", fields: [toStoreId], references: [id])
+  reasonNote     String?  @map("reason_note")
+  issuedByUserId String?  @map("issued_by_user_id")
+  issuedByUser   User?    @relation(fields: [issuedByUserId], references: [id])
+  issuedAt       DateTime @default(now()) @map("issued_at")
+
+  lines StockIssueLine[]
+
+  @@map("stock_issue")
+}
+
+model StockIssueLine {
+  id           String     @id @default(uuid())
+  hotelId      String     @map("hotel_id")
+  hotel        Hotel      @relation(fields: [hotelId], references: [id])
+  stockIssueId String     @map("stock_issue_id")
+  stockIssue   StockIssue @relation(fields: [stockIssueId], references: [id])
+  itemId       String     @map("item_id")
+  item         Item       @relation(fields: [itemId], references: [id])
+  quantity     Decimal    @db.Decimal(12, 3)
+
+  @@map("stock_issue_line")
+}
+
+/// Posts one StockLedgerEntry (entryType: wastage) and one GL entry
+/// (Dr Wastage Expense, Cr Inventory Asset), valued at the item's current
+/// weighted-average cost.
+model Wastage {
+  id               String   @id @default(uuid())
+  hotelId          String   @map("hotel_id")
+  hotel            Hotel    @relation(fields: [hotelId], references: [id])
+  storeId          String   @map("store_id")
+  store            Store    @relation(fields: [storeId], references: [id])
+  itemId           String   @map("item_id")
+  item             Item     @relation(fields: [itemId], references: [id])
+  quantity         Decimal  @db.Decimal(12, 3)
+  reasonNote       String   @map("reason_note")
+  recordedByUserId String?  @map("recorded_by_user_id")
+  recordedByUser   User?    @relation(fields: [recordedByUserId], references: [id])
+  recordedAt       DateTime @default(now()) @map("recorded_at")
+
+  @@map("wastage")
+}
+
+/// Lets OrderService.fire() (Phase 3) compute "this fired item used N units
+/// of ingredient X" and post the matching stock + COGS entries, gated by
+/// OrderItem.stockPosted — same mechanic as Kamra's recipe-driven consumption,
+/// fired at KOT-fire time only (a not-yet-fired cancel never reaches here).
+model RecipeLine {
+  id                 String   @id @default(uuid())
+  hotelId            String   @map("hotel_id")
+  hotel              Hotel    @relation(fields: [hotelId], references: [id])
+  menuItemId         String   @map("menu_item_id")
+  menuItem           MenuItem @relation(fields: [menuItemId], references: [id])
+  itemId             String   @map("item_id")
+  item               Item     @relation(fields: [itemId], references: [id])
+  quantityPerServing Decimal  @map("quantity_per_serving") @db.Decimal(12, 3)
+
+  @@map("recipe_line")
+}
+
+enum StockEntryType {
+  receipt
+  issue
+  wastage
+  consumption
+  transfer_in
+  transfer_out
+
+  @@map("stock_entry_type")
+}
+
+/// Stock-on-hand for (storeId, itemId) is always SUM(quantity) over this
+/// table — never cached, matching this codebase's established "balance is
+/// always computed fresh" principle (see FolioService.getFolioBalance),
+/// deliberately diverging from Kamra's cached-balance-plus-ledger approach.
+/// quantity is signed — negative for anything leaving the store.
+model StockLedgerEntry {
+  id            String         @id @default(uuid())
+  hotelId       String         @map("hotel_id")
+  hotel         Hotel          @relation(fields: [hotelId], references: [id])
+  storeId       String         @map("store_id")
+  store         Store          @relation(fields: [storeId], references: [id])
+  itemId        String         @map("item_id")
+  item          Item           @relation(fields: [itemId], references: [id])
+  entryType     StockEntryType @map("entry_type")
+  quantity      Decimal        @db.Decimal(12, 3)
+  referenceType String         @map("reference_type")
+  referenceId   String         @map("reference_id")
+  createdAt     DateTime       @default(now()) @map("created_at")
+
+  @@index([hotelId, storeId, itemId])
+  @@map("stock_ledger_entry")
+}
+
+enum AccountType {
+  asset
+  liability
+  equity
+  revenue
+  expense
+
+  @@map("account_type")
+}
+
+/// Seeded with a standard chart per hotel at seed time (Cash, Bank, Accounts
+/// Receivable, Inventory Asset, Accounts Payable, Room Revenue, F&B Revenue,
+/// GST Output CGST/SGST/IGST, COGS, Wastage Expense, Cash Short/Over) — not
+/// user-editable in Phase 4.
+model Account {
+  id      String      @id @default(uuid())
+  hotelId String      @map("hotel_id")
+  hotel   Hotel       @relation(fields: [hotelId], references: [id])
+  code    String
+  name    String
+  type    AccountType
+
+  journalLines JournalLine[]
+
+  @@unique([hotelId, code])
+  @@map("account")
+}
+
+/// Every entry is created with its lines in one transaction, with an
+/// application-level assertion SUM(debitPaise) === SUM(creditPaise) across
+/// its lines before commit — Postgres has no native "these rows must
+/// balance" constraint, so this invariant is enforced in code.
+model JournalEntry {
+  id           String   @id @default(uuid())
+  hotelId      String   @map("hotel_id")
+  hotel        Hotel    @relation(fields: [hotelId], references: [id])
+  businessDate DateTime @map("business_date") @db.Date
+  description  String
+  sourceType   String   @map("source_type")
+  sourceId     String   @map("source_id")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  lines JournalLine[]
+
+  @@index([hotelId, businessDate])
+  @@map("journal_entry")
+}
+
+/// Exactly one of debitPaise/creditPaise is non-zero per line.
+model JournalLine {
+  id             String       @id @default(uuid())
+  hotelId        String       @map("hotel_id")
+  hotel          Hotel        @relation(fields: [hotelId], references: [id])
+  journalEntryId String       @map("journal_entry_id")
+  journalEntry   JournalEntry @relation(fields: [journalEntryId], references: [id])
+  accountId      String       @map("account_id")
+  account        Account      @relation(fields: [accountId], references: [id])
+  debitPaise     Int          @default(0) @map("debit_paise")
+  creditPaise    Int          @default(0) @map("credit_paise")
+
+  @@index([hotelId, accountId])
+  @@map("journal_line")
+}
+
+enum VendorBillStatus {
+  open
+  paid
+
+  @@map("vendor_bill_status")
+}
+
+model VendorBill {
+  id             String           @id @default(uuid())
+  hotelId        String           @map("hotel_id")
+  hotel          Hotel            @relation(fields: [hotelId], references: [id])
+  vendorId       String           @map("vendor_id")
+  vendor         Vendor           @relation(fields: [vendorId], references: [id])
+  goodsReceiptId String?          @unique @map("goods_receipt_id")
+  goodsReceipt   GoodsReceipt?    @relation(fields: [goodsReceiptId], references: [id])
+  billNumber     String?          @map("bill_number")
+  amountPaise    Int              @map("amount_paise")
+  dueDate        DateTime?        @map("due_date") @db.Date
+  status         VendorBillStatus @default(open)
+  createdAt      DateTime         @default(now()) @map("created_at")
+
+  payments VendorPayment[]
+
+  @@map("vendor_bill")
+}
+
+/// Flips the bill to `paid` once its payments sum to its amount — mirrors
+/// Phase 2's balance-driven folio closing logic.
+model VendorPayment {
+  id               String        @id @default(uuid())
+  hotelId          String        @map("hotel_id")
+  hotel            Hotel         @relation(fields: [hotelId], references: [id])
+  vendorBillId     String        @map("vendor_bill_id")
+  vendorBill       VendorBill    @relation(fields: [vendorBillId], references: [id])
+  amountPaise      Int           @map("amount_paise")
+  method           PaymentMethod
+  paidAt           DateTime      @default(now()) @map("paid_at")
+  recordedByUserId String?       @map("recorded_by_user_id")
+  recordedByUser   User?         @relation(fields: [recordedByUserId], references: [id])
+
+  @@map("vendor_payment")
+}
+
+enum CashierShiftStatus {
+  open
+  closed
+
+  @@map("cashier_shift_status")
+}
+
+/// expectedCashPaise is computed at close time (openingFloat + sum of cash
+/// Payment/BillPayment rows recorded by this user in the open window), never
+/// stored mid-shift — only the final countedCashPaise and resulting variance
+/// (posted as a GL entry against Cash Short/Over) get persisted.
+model CashierShift {
+  id                String             @id @default(uuid())
+  hotelId           String             @map("hotel_id")
+  hotel             Hotel              @relation(fields: [hotelId], references: [id])
+  userId            String             @map("user_id")
+  user              User               @relation(fields: [userId], references: [id])
+  openedAt          DateTime           @default(now()) @map("opened_at")
+  openingFloatPaise Int                @default(0) @map("opening_float_paise")
+  closedAt          DateTime?          @map("closed_at")
+  countedCashPaise  Int?               @map("counted_cash_paise")
+  status            CashierShiftStatus @default(open)
+
+  @@map("cashier_shift")
+}
+
+enum BusinessDayStatus {
+  open
+  closed
+
+  @@map("business_day_status")
+}
+
+/// The idempotency anchor for night audit: a date that already has a closed
+/// row here just returns that row instead of re-posting — identical shape to
+/// Kamra's (property, business_date) lookup and our own clientOrderId/
+/// KOT-fire idempotency.
+model BusinessDay {
+  id             String            @id @default(uuid())
+  hotelId        String            @map("hotel_id")
+  hotel          Hotel             @relation(fields: [hotelId], references: [id])
+  date           DateTime          @db.Date
+  status         BusinessDayStatus @default(open)
+  closedAt       DateTime?         @map("closed_at")
+  closedByUserId String?           @map("closed_by_user_id")
+  closedByUser   User?             @relation(fields: [closedByUserId], references: [id])
+
+  @@unique([hotelId, date])
+  @@map("business_day")
 }

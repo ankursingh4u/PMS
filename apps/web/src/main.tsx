@@ -16,18 +16,26 @@ import { PosPage } from "./routes/pos-page";
 import { KitchenPage } from "./routes/kitchen-page";
 import { CaptainPage } from "./routes/captain-page";
 import { GuestOrderPage } from "./routes/guest-order-page";
+import { PurchaseOrdersPage } from "./routes/purchase-orders-page";
+import { StockPage } from "./routes/stock-page";
+import { AccountsPage } from "./routes/accounts-page";
+import { NightAuditPage } from "./routes/night-audit-page";
+import { ReportsPage } from "./routes/reports-page";
 import { ResourceScreen } from "./lib/resource-screen";
 import {
   diningTableConfig,
   floorConfig,
   guestConfig,
+  itemConfig,
   menuCategoryConfig,
   outletConfig,
   roleConfig,
   roomConfig,
   roomTypeConfig,
+  storeConfig,
   taxRateConfig,
   userConfig,
+  vendorConfig,
 } from "./setup/configs";
 import "./index.css";
 
@@ -69,6 +77,14 @@ createRoot(document.getElementById("root")!).render(
               <Route path="/setup/tables" element={<ResourceScreen config={diningTableConfig} />} />
               <Route path="/setup/menu-categories" element={<ResourceScreen config={menuCategoryConfig} />} />
               <Route path="/setup/menu-items" element={<MenuItemsPage />} />
+              <Route path="/setup/stores" element={<ResourceScreen config={storeConfig} />} />
+              <Route path="/setup/items" element={<ResourceScreen config={itemConfig} />} />
+              <Route path="/setup/vendors" element={<ResourceScreen config={vendorConfig} />} />
+              <Route path="/purchase-orders" element={<PurchaseOrdersPage />} />
+              <Route path="/stock" element={<StockPage />} />
+              <Route path="/accounts" element={<AccountsPage />} />
+              <Route path="/night-audit" element={<NightAuditPage />} />
+              <Route path="/reports" element={<ReportsPage />} />
             </Route>
           </Routes>
         </AuthProvider>

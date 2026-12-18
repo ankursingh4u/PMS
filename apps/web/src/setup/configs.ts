@@ -195,6 +195,65 @@ export const menuCategoryConfig: ResourceConfig = {
   ],
 };
 
+export const storeConfig: ResourceConfig = {
+  title: "Stores",
+  resourcePath: "/stores",
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "type", label: "Type" },
+  ],
+  fields: [
+    { key: "name", label: "Name", type: "text", required: true },
+    {
+      key: "type",
+      label: "Type",
+      type: "select",
+      required: true,
+      options: [
+        { value: "main", label: "Main" },
+        { value: "kitchen", label: "Kitchen" },
+        { value: "bar", label: "Bar" },
+        { value: "housekeeping", label: "Housekeeping" },
+      ],
+    },
+  ],
+};
+
+export const itemConfig: ResourceConfig = {
+  title: "Items",
+  resourcePath: "/items",
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "unit", label: "Unit" },
+    { key: "category", label: "Category" },
+    { key: "active", label: "Active", render: (r) => (r.active ? "Yes" : "No") },
+  ],
+  fields: [
+    { key: "name", label: "Name", type: "text", required: true },
+    { key: "unit", label: "Unit (e.g. kg, piece)", type: "text", required: true },
+    { key: "category", label: "Category", type: "text" },
+    { key: "defaultStoreId", label: "Default store", type: "select-dynamic", optionsFrom: "/stores" },
+    { key: "active", label: "Active", type: "checkbox" },
+  ],
+};
+
+export const vendorConfig: ResourceConfig = {
+  title: "Vendors",
+  resourcePath: "/vendors",
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "phone", label: "Phone" },
+    { key: "email", label: "Email" },
+    { key: "gstin", label: "GSTIN" },
+  ],
+  fields: [
+    { key: "name", label: "Name", type: "text", required: true },
+    { key: "phone", label: "Phone", type: "text" },
+    { key: "email", label: "Email", type: "text" },
+    { key: "gstin", label: "GSTIN", type: "text" },
+  ],
+};
+
 export const roomConfig: ResourceConfig = {
   title: "Rooms",
   resourcePath: "/rooms",
