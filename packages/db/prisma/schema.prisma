@@ -8,13 +8,224 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-/// Root tenant row. Every other table in the system carries hotel_id back to this.
-/// Full Setup/Rooms/Reception/etc. tables land in Phase 1 (see docs/spec.md Data model).
+// -----------------------------------------------------------------------------
+// Setup / tenant root
+// -----------------------------------------------------------------------------
+
+/// Root tenant row. Every other tenant table carries hotel_id back to this and is
+/// covered by the RLS policy applied generically to every table with a hotel_id
+/// column (see packages/db/prisma/rls/apply.sql). This table itself is NOT
+/// RLS-covered: there is no hotel_id column on it, by design.
 model Hotel {
   id        String   @id @default(uuid())
   name      String
   subdomain String   @unique
-  createdAt DateTime @default(now())
+  createdAt DateTime @default(now()) @map("created_at")
+
+  users           User[]
+  roles           Role[]
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+  reasonCodes     ReasonCode[]
+  floors          Floor[]
+  taxRates        TaxRate[]
+  roomTypes       RoomType[]
+  rooms           Room[]
+  activityLogs    ActivityLog[]
 
   @@map("hotel")
+}
+
+model User {
+  id             String    @id @default(uuid())
+  hotelId        String    @map("hotel_id")
+  hotel          Hotel     @relation(fields: [hotelId], references: [id])
+  name           String
+  email          String
+  phone          String?
+  passwordHash   String?   @map("password_hash")
+  pinHash        String?   @map("pin_hash")
+  pinAttempts    Int       @default(0) @map("pin_attempts")
+  pinLockedUntil DateTime? @map("pin_locked_until")
+  mustResetPin   Boolean   @default(false) @map("must_reset_pin")
+  active         Boolean   @default(true)
+  createdAt      DateTime  @default(now()) @map("created_at")
+  updatedAt      DateTime  @updatedAt @map("updated_at")
+
+  userRoles    UserRole[]
+  activityLogs ActivityLog[]
+
+  @@unique([hotelId, email])
+  @@map("user")
+}
+
+/// Per-hotel, editable. Seeded with system defaults (Owner, Front Desk, Cashier,
+/// Captain) at hotel creation; hotels can add their own roles on top.
+model Role {
+  id        String   @id @default(uuid())
+  hotelId   String   @map("hotel_id")
+  hotel     Hotel    @relation(fields: [hotelId], references: [id])
+  name      String
+  isSystem  Boolean  @default(false) @map("is_system")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  rolePermissions RolePermission[]
+  userRoles       UserRole[]
+
+  @@unique([hotelId, name])
+  @@map("role")
+}
+
+/// Global catalog of grantable action keys (e.g. "room.manage", "user.manage").
+/// Not hotel data — intentionally has no hotel_id column, so it is skipped by
+/// the generic RLS script, same as Hotel.
+model Permission {
+  id     String @id @default(uuid())
+  key    String @unique
+  label  String
+  module String
+
+  rolePermissions RolePermission[]
+
+  @@map("permission")
+}
+
+/// hotelId is denormalized from role.hotelId (set at creation, roles never move
+/// between hotels) purely so this join table is RLS-covered like every other
+/// tenant table — CLAUDE.md's "every table has hotel_id" is a blanket rule, not
+/// just for entity tables.
+model RolePermission {
+  id           String     @id @default(uuid())
+  hotelId      String     @map("hotel_id")
+  hotel        Hotel      @relation(fields: [hotelId], references: [id])
+  roleId       String     @map("role_id")
+  role         Role       @relation(fields: [roleId], references: [id])
+  permissionId String     @map("permission_id")
+  permission   Permission @relation(fields: [permissionId], references: [id])
+
+  @@unique([roleId, permissionId])
+  @@map("role_permission")
+}
+
+/// hotelId denormalized from user.hotelId, same reasoning as RolePermission.
+model UserRole {
+  id      String @id @default(uuid())
+  hotelId String @map("hotel_id")
+  hotel   Hotel  @relation(fields: [hotelId], references: [id])
+  userId  String @map("user_id")
+  user    User   @relation(fields: [userId], references: [id])
+  roleId  String @map("role_id")
+  role    Role   @relation(fields: [roleId], references: [id])
+
+  @@unique([userId, roleId])
+  @@map("user_role")
+}
+
+/// Used for folio reversals/discounts/voids starting Phase 2; added now
+/// alongside the rest of Setup since docs/spec.md's Data model lists it there.
+model ReasonCode {
+  id      String @id @default(uuid())
+  hotelId String @map("hotel_id")
+  hotel   Hotel  @relation(fields: [hotelId], references: [id])
+  code    String
+  label   String
+  module  String
+
+  @@unique([hotelId, code])
+  @@map("reason_code")
+}
+
+model Floor {
+  id        String  @id @default(uuid())
+  hotelId   String  @map("hotel_id")
+  hotel     Hotel   @relation(fields: [hotelId], references: [id])
+  name      String
+  sortOrder Int     @default(0) @map("sort_order")
+  disabled  Boolean @default(false)
+
+  rooms Room[]
+
+  @@unique([hotelId, name])
+  @@map("floor")
+}
+
+model TaxRate {
+  id          String  @id @default(uuid())
+  hotelId     String  @map("hotel_id")
+  hotel       Hotel   @relation(fields: [hotelId], references: [id])
+  name        String
+  ratePercent Decimal @map("rate_percent") @db.Decimal(5, 2)
+  hsnSac      String? @map("hsn_sac")
+
+  roomTypes RoomType[]
+
+  @@unique([hotelId, name])
+  @@map("tax_rate")
+}
+
+/// "Rates" setup for Phase 1 = base tariff fields here. Seasonal rate plans and
+/// room blocks are a reservation-pricing concern, deferred to Phase 2.
+model RoomType {
+  id              String   @id @default(uuid())
+  hotelId         String   @map("hotel_id")
+  hotel           Hotel    @relation(fields: [hotelId], references: [id])
+  name            String
+  code            String
+  basePrice       Int      @map("base_price")
+  baseOccupancy   Int      @default(2) @map("base_occupancy")
+  extraAdultPrice Int      @default(0) @map("extra_adult_price")
+  extraBedPrice   Int      @default(0) @map("extra_bed_price")
+  maxOccupancy    Int      @default(4) @map("max_occupancy")
+  taxRateId       String?  @map("tax_rate_id")
+  taxRate         TaxRate? @relation(fields: [taxRateId], references: [id])
+
+  rooms Room[]
+
+  @@unique([hotelId, code])
+  @@map("room_type")
+}
+
+enum HousekeepingStatus {
+  vacant_clean
+  vacant_dirty
+  occupied
+  out_of_order
+
+  @@map("housekeeping_status")
+}
+
+model Room {
+  id                 String             @id @default(uuid())
+  hotelId            String             @map("hotel_id")
+  hotel              Hotel              @relation(fields: [hotelId], references: [id])
+  roomNumber         String             @map("room_number")
+  roomTypeId         String             @map("room_type_id")
+  roomType           RoomType           @relation(fields: [roomTypeId], references: [id])
+  floorId            String?            @map("floor_id")
+  floor              Floor?             @relation(fields: [floorId], references: [id])
+  housekeepingStatus HousekeepingStatus @default(vacant_clean) @map("housekeeping_status")
+  notes              String?
+
+  @@unique([hotelId, roomNumber])
+  @@map("room")
+}
+
+/// Who did what, when, the old and new values, and the reason — per CLAUDE.md,
+/// every mutating write goes through a service that writes one of these.
+model ActivityLog {
+  id         String   @id @default(uuid())
+  hotelId    String   @map("hotel_id")
+  hotel      Hotel    @relation(fields: [hotelId], references: [id])
+  userId     String?  @map("user_id")
+  user       User?    @relation(fields: [userId], references: [id])
+  action     String
+  entityType String   @map("entity_type")
+  entityId   String   @map("entity_id")
+  before     Json?
+  after      Json?
+  reason     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  @@index([hotelId, entityType, entityId])
+  @@map("activity_log")
 }

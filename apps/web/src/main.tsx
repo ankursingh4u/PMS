@@ -1,8 +1,22 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router";
+import { AuthProvider } from "./lib/auth-context";
+import { ProtectedRoute } from "./lib/protected-route";
+import { AppShell } from "./app-shell";
 import { HelloPage } from "./routes/hello-page";
+import { LoginPage } from "./routes/login-page";
+import { PinLoginPage } from "./routes/pin-login-page";
+import { ResourceScreen } from "./lib/resource-screen";
+import {
+  floorConfig,
+  roleConfig,
+  roomConfig,
+  roomTypeConfig,
+  taxRateConfig,
+  userConfig,
+} from "./setup/configs";
 import "./index.css";
 
 const queryClient = new QueryClient();
@@ -11,9 +25,29 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <Routes>
-          <Route path="/" element={<HelloPage />} />
-        </Routes>
+        <AuthProvider>
+          <Routes>
+            <Route path="/dev/hello" element={<HelloPage />} />
+            <Route path="/login" element={<LoginPage />} />
+            <Route path="/pin-login" element={<PinLoginPage />} />
+
+            <Route
+              element={
+                <ProtectedRoute>
+                  <AppShell />
+                </ProtectedRoute>
+              }
+            >
+              <Route path="/" element={<Navigate to="/setup/floors" replace />} />
+              <Route path="/setup/floors" element={<ResourceScreen config={floorConfig} />} />
+              <Route path="/setup/tax-rates" element={<ResourceScreen config={taxRateConfig} />} />
+              <Route path="/setup/room-types" element={<ResourceScreen config={roomTypeConfig} />} />
+              <Route path="/setup/rooms" element={<ResourceScreen config={roomConfig} />} />
+              <Route path="/setup/users" element={<ResourceScreen config={userConfig} />} />
+              <Route path="/setup/roles" element={<ResourceScreen config={roleConfig} />} />
+            </Route>
+          </Routes>
+        </AuthProvider>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>

@@ -1,4 +1,4 @@
-import type { Paise } from "./money";
+import type { Paise } from "./money.js";
 
 /**
  * GST math lives only here (see CLAUDE.md). Splits a tax-exclusive amount into

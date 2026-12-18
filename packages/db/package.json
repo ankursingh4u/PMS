@@ -2,21 +2,27 @@
   "name": "@hotel-suite/db",
   "version": "0.0.0",
   "private": true,
-  "type": "module",
-  "main": "./src/index.ts",
-  "types": "./src/index.ts",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
   "scripts": {
+    "build": "tsc -p tsconfig.build.json",
     "generate": "prisma generate",
-    "migrate": "prisma migrate dev",
+    "migrate": "dotenv -e ../../.env -- prisma migrate dev && pnpm rls:apply",
+    "rls:apply": "dotenv -e ../../.env -- prisma db execute --file prisma/rls/apply.sql --schema prisma/schema.prisma",
+    "seed": "dotenv -e ../../.env -- tsx prisma/seed.ts",
     "lint": "tsc --noEmit",
     "test": "echo \"no tests yet\""
   },
   "dependencies": {
-    "@prisma/client": "^5.22.0"
+    "@prisma/client": "^5.22.0",
+    "bcryptjs": "^2.4.3"
   },
   "devDependencies": {
+    "@types/bcryptjs": "^2.4.6",
     "@types/node": "^22.10.0",
+    "dotenv-cli": "^7.4.4",
     "prisma": "^5.22.0",
+    "tsx": "^4.19.0",
     "typescript": "^5.7.0"
   }
 }
