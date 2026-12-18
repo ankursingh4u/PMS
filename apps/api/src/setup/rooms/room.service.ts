@@ -1,6 +1,7 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import { TenantPrismaService } from "../../tenant/tenant-prisma.service";
 import { ActivityLogService } from "../../activity-log/activity-log.service";
+import { QrTokenService } from "../../qr/qr-token.service";
 import { CreateRoomDto } from "./dto/create-room.dto";
 import { UpdateRoomDto } from "./dto/update-room.dto";
 
@@ -8,7 +9,8 @@ import { UpdateRoomDto } from "./dto/update-room.dto";
 export class RoomService {
   constructor(
     private readonly db: TenantPrismaService,
-    private readonly activityLog: ActivityLogService
+    private readonly activityLog: ActivityLogService,
+    private readonly qrTokens: QrTokenService
   ) {}
 
   list() {
@@ -88,5 +90,28 @@ export class RoomService {
     await this.db.client.room.delete({ where: { id } });
     await this.activityLog.record({ action: "delete", entityType: "room", entityId: id, before });
     return { id };
+  }
+
+  /**
+   * Signed, no-login ordering link for this room's QR code. Picks the
+   * hotel's first active outlet as the room-service outlet — an MVP
+   * simplification for the common single-outlet case; multi-outlet hotels
+   * can revisit this once there's a real need to choose per room.
+   */
+  async generateQr(id: string) {
+    const room = await this.db.client.room.findUnique({ where: { id } });
+    if (!room) throw new NotFoundException("Room not found");
+
+    const outlet = await this.db.client.outlet.findFirst({ where: { active: true } });
+    if (!outlet) throw new BadRequestException("No active outlet configured for room-service ordering");
+
+    const token = this.qrTokens.sign({
+      hotelId: room.hotelId,
+      outletId: outlet.id,
+      type: "room",
+      roomId: room.id,
+    });
+    const base = process.env.WEB_BASE_URL ?? "http://localhost:5173";
+    return { token, url: `${base}/order/${token}` };
   }
 }

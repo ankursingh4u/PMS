@@ -33,27 +33,44 @@ model Hotel {
   /// subdomain if unset — less critical than gstin/stateCode, so no hard gate.
   invoicePrefix String? @map("invoice_prefix")
 
-  users             User[]
-  roles             Role[]
-  rolePermissions   RolePermission[]
-  userRoles         UserRole[]
-  reasonCodes       ReasonCode[]
-  floors            Floor[]
-  taxRates          TaxRate[]
-  roomTypes         RoomType[]
-  rooms             Room[]
-  activityLogs      ActivityLog[]
-  guests            Guest[]
-  reservations      Reservation[]
-  reservationNights ReservationNight[]
-  stayOccupants     StayOccupant[]
-  folios            Folio[]
-  folioLines        FolioLine[]
-  payments          Payment[]
-  refunds           Refund[]
-  invoices          Invoice[]
-  creditNotes       CreditNote[]
-  invoiceSequences  InvoiceSequence[]
+  users              User[]
+  roles              Role[]
+  rolePermissions    RolePermission[]
+  userRoles          UserRole[]
+  reasonCodes        ReasonCode[]
+  floors             Floor[]
+  taxRates           TaxRate[]
+  roomTypes          RoomType[]
+  rooms              Room[]
+  activityLogs       ActivityLog[]
+  guests             Guest[]
+  reservations       Reservation[]
+  reservationNights  ReservationNight[]
+  stayOccupants      StayOccupant[]
+  folios             Folio[]
+  folioLines         FolioLine[]
+  payments           Payment[]
+  refunds            Refund[]
+  invoices           Invoice[]
+  creditNotes        CreditNote[]
+  invoiceSequences   InvoiceSequence[]
+  outlets            Outlet[]
+  diningTables       DiningTable[]
+  menuCategories     MenuCategory[]
+  menuItems          MenuItem[]
+  modifierGroups     ModifierGroup[]
+  modifiers          Modifier[]
+  orders             Order[]
+  orderItems         OrderItem[]
+  orderItemModifiers OrderItemModifier[]
+  kots               Kot[]
+  kotSequences       KotSequence[]
+  bills              Bill[]
+  billSequences      BillSequence[]
+  billPayments       BillPayment[]
+  printers           Printer[]
+  printerRoutes      PrinterRoute[]
+  printJobs          PrintJob[]
 
   @@map("hotel")
 }
@@ -74,13 +91,16 @@ model User {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  userRoles          UserRole[]
-  activityLogs       ActivityLog[]
-  postedFolioLines   FolioLine[]
-  recordedPayments   Payment[]
-  recordedRefunds    Refund[]
-  createdInvoices    Invoice[]
-  createdCreditNotes CreditNote[]
+  userRoles            UserRole[]
+  activityLogs         ActivityLog[]
+  postedFolioLines     FolioLine[]
+  recordedPayments     Payment[]
+  recordedRefunds      Refund[]
+  createdInvoices      Invoice[]
+  createdCreditNotes   CreditNote[]
+  createdOrders        Order[]
+  firedKots            Kot[]
+  recordedBillPayments BillPayment[]
 
   @@unique([hotelId, email])
   @@map("user")
@@ -189,6 +209,8 @@ model TaxRate {
   hsnSac      String? @map("hsn_sac")
 
   roomTypes RoomType[]
+  outlets   Outlet[]
+  menuItems MenuItem[]
 
   @@unique([hotelId, name])
   @@map("tax_rate")
@@ -299,6 +321,7 @@ model Guest {
   reservations  Reservation[]
   stayOccupants StayOccupant[]
   folios        Folio[]
+  orders        Order[]
 
   @@index([hotelId])
   @@map("guest")
@@ -336,6 +359,7 @@ model Reservation {
   nights    ReservationNight[]
   occupants StayOccupant[]
   folio     Folio?
+  orders    Order[]
 
   @@index([hotelId, roomId, checkIn, checkOut])
   @@map("reservation")
@@ -451,6 +475,7 @@ model FolioLine {
 
   reservationNights ReservationNight[]
   creditNotes       CreditNote[]
+  bill              Bill?
 
   @@index([hotelId, folioId])
   @@map("folio_line")
@@ -590,4 +615,432 @@ model CreditNote {
 
   @@unique([hotelId, creditNoteNumber])
   @@map("credit_note")
+}
+
+// -----------------------------------------------------------------------------
+// Phase 3: restaurant, KOT, captain
+// -----------------------------------------------------------------------------
+
+/// What routes a menu item's KOT to a printer, decoupled from its display
+/// MenuCategory so e.g. a mocktail under "Starters" still fires to the bar.
+enum Station {
+  kitchen
+  bar
+  other
+
+  @@map("station")
+}
+
+model Outlet {
+  id        String   @id @default(uuid())
+  hotelId   String   @map("hotel_id")
+  hotel     Hotel    @relation(fields: [hotelId], references: [id])
+  name      String
+  code      String
+  taxRateId String?  @map("tax_rate_id")
+  taxRate   TaxRate? @relation(fields: [taxRateId], references: [id])
+  active    Boolean  @default(true)
+
+  diningTables   DiningTable[]
+  menuCategories MenuCategory[]
+  menuItems      MenuItem[]
+  orders         Order[]
+  bills          Bill[]
+  printerRoutes  PrinterRoute[]
+
+  @@unique([hotelId, code])
+  @@map("outlet")
+}
+
+model DiningTable {
+  id       String  @id @default(uuid())
+  hotelId  String  @map("hotel_id")
+  hotel    Hotel   @relation(fields: [hotelId], references: [id])
+  outletId String  @map("outlet_id")
+  outlet   Outlet  @relation(fields: [outletId], references: [id])
+  label    String
+  seats    Int     @default(2)
+  active   Boolean @default(true)
+
+  orders Order[]
+
+  @@unique([outletId, label])
+  @@map("dining_table")
+}
+
+model MenuCategory {
+  id        String @id @default(uuid())
+  hotelId   String @map("hotel_id")
+  hotel     Hotel  @relation(fields: [hotelId], references: [id])
+  outletId  String @map("outlet_id")
+  outlet    Outlet @relation(fields: [outletId], references: [id])
+  name      String
+  sortOrder Int    @default(0) @map("sort_order")
+
+  menuItems MenuItem[]
+
+  @@unique([outletId, name])
+  @@map("menu_category")
+}
+
+/// pricePaise/taxRateId are read once at order-item creation and snapshotted
+/// onto OrderItem (ratePaiseSnapshot) — later price edits here never
+/// retroactively change an order already placed, same reasoning as
+/// ReservationNight snapshotting RoomType's rate in Phase 2.
+model MenuItem {
+  id         String       @id @default(uuid())
+  hotelId    String       @map("hotel_id")
+  hotel      Hotel        @relation(fields: [hotelId], references: [id])
+  outletId   String       @map("outlet_id")
+  outlet     Outlet       @relation(fields: [outletId], references: [id])
+  categoryId String       @map("category_id")
+  category   MenuCategory @relation(fields: [categoryId], references: [id])
+  name       String
+  pricePaise Int          @map("price_paise")
+  taxRateId  String?      @map("tax_rate_id")
+  taxRate    TaxRate?     @relation(fields: [taxRateId], references: [id])
+  station    Station      @default(kitchen)
+  active     Boolean      @default(true)
+
+  modifierGroups ModifierGroup[]
+  orderItems     OrderItem[]
+
+  @@index([hotelId, outletId])
+  @@map("menu_item")
+}
+
+model ModifierGroup {
+  id         String   @id @default(uuid())
+  hotelId    String   @map("hotel_id")
+  hotel      Hotel    @relation(fields: [hotelId], references: [id])
+  menuItemId String   @map("menu_item_id")
+  menuItem   MenuItem @relation(fields: [menuItemId], references: [id])
+  name       String
+  minSelect  Int      @default(0) @map("min_select")
+  maxSelect  Int      @default(1) @map("max_select")
+
+  modifiers Modifier[]
+
+  @@map("modifier_group")
+}
+
+model Modifier {
+  id              String        @id @default(uuid())
+  hotelId         String        @map("hotel_id")
+  hotel           Hotel         @relation(fields: [hotelId], references: [id])
+  modifierGroupId String        @map("modifier_group_id")
+  modifierGroup   ModifierGroup @relation(fields: [modifierGroupId], references: [id])
+  name            String
+  priceDeltaPaise Int           @default(0) @map("price_delta_paise")
+
+  orderItemModifiers OrderItemModifier[]
+
+  @@map("modifier")
+}
+
+enum OrderStatus {
+  placed
+  confirmed
+  preparing
+  delivered
+  cancelled
+
+  @@map("order_status")
+}
+
+/// Where the order came from — drives the unverified-room-order guardrail
+/// below and is useful audit context on every order either way.
+enum OrderSource {
+  pos
+  captain
+  qr_table
+  qr_room
+
+  @@map("order_source")
+}
+
+/// clientOrderId is generated client-side before the first network call and
+/// is the idempotency key behind the "no double KOT on retry" guarantee:
+/// POST /orders upserts on (hotelId, clientOrderId) instead of blindly
+/// inserting, so a retried create after a dropped connection is a no-op.
+/// unverified is true only for source=qr_room (no guest login to trust);
+/// staff must PATCH /orders/:id/confirm before any item on it can be fired.
+model Order {
+  id              String       @id @default(uuid())
+  hotelId         String       @map("hotel_id")
+  hotel           Hotel        @relation(fields: [hotelId], references: [id])
+  outletId        String       @map("outlet_id")
+  outlet          Outlet       @relation(fields: [outletId], references: [id])
+  tableId         String?      @map("table_id")
+  table           DiningTable? @relation(fields: [tableId], references: [id])
+  reservationId   String?      @map("reservation_id")
+  reservation     Reservation? @relation(fields: [reservationId], references: [id])
+  guestId         String?      @map("guest_id")
+  guest           Guest?       @relation(fields: [guestId], references: [id])
+  status          OrderStatus  @default(placed)
+  source          OrderSource
+  clientOrderId   String       @map("client_order_id")
+  unverified      Boolean      @default(false)
+  createdByUserId String?      @map("created_by_user_id")
+  createdByUser   User?        @relation(fields: [createdByUserId], references: [id])
+  createdAt       DateTime     @default(now()) @map("created_at")
+  updatedAt       DateTime     @updatedAt @map("updated_at")
+
+  items OrderItem[]
+  kots  Kot[]
+  bill  Bill?
+
+  @@unique([hotelId, clientOrderId])
+  @@index([hotelId, outletId, status])
+  @@map("order")
+}
+
+enum OrderItemStatus {
+  new
+  fired
+  prepared
+  cancelled
+
+  @@map("order_item_status")
+}
+
+/// An item belongs to exactly one Kot once fired (kotId set) — this is what
+/// makes re-firing idempotent: "fire KOT" only ever selects rows still `new`,
+/// so firing twice on a retry simply finds nothing left to fire the second time.
+model OrderItem {
+  id                 String          @id @default(uuid())
+  hotelId            String          @map("hotel_id")
+  hotel              Hotel           @relation(fields: [hotelId], references: [id])
+  orderId            String          @map("order_id")
+  order              Order           @relation(fields: [orderId], references: [id])
+  menuItemId         String          @map("menu_item_id")
+  menuItem           MenuItem        @relation(fields: [menuItemId], references: [id])
+  nameSnapshot       String          @map("name_snapshot")
+  pricePaiseSnapshot Int             @map("price_paise_snapshot")
+  quantity           Int             @default(1)
+  status             OrderItemStatus @default(new)
+  kotId              String?         @map("kot_id")
+  kot                Kot?            @relation(fields: [kotId], references: [id])
+  createdAt          DateTime        @default(now()) @map("created_at")
+
+  modifiers OrderItemModifier[]
+
+  @@index([hotelId, orderId])
+  @@map("order_item")
+}
+
+model OrderItemModifier {
+  id                      String    @id @default(uuid())
+  hotelId                 String    @map("hotel_id")
+  hotel                   Hotel     @relation(fields: [hotelId], references: [id])
+  orderItemId             String    @map("order_item_id")
+  orderItem               OrderItem @relation(fields: [orderItemId], references: [id])
+  modifierId              String    @map("modifier_id")
+  modifier                Modifier  @relation(fields: [modifierId], references: [id])
+  nameSnapshot            String    @map("name_snapshot")
+  priceDeltaPaiseSnapshot Int       @map("price_delta_paise_snapshot")
+
+  @@map("order_item_modifier")
+}
+
+/// sequenceNo increments atomically per (hotel, outlet) via the same
+/// INSERT ... ON CONFLICT ... DO UPDATE ... RETURNING pattern as
+/// InvoiceSequence — a KOT number gap is a kitchen-ops annoyance, not a
+/// compliance problem like an invoice gap, but the race-safety is free to
+/// reuse so there's no reason not to.
+model Kot {
+  id            String   @id @default(uuid())
+  hotelId       String   @map("hotel_id")
+  hotel         Hotel    @relation(fields: [hotelId], references: [id])
+  orderId       String   @map("order_id")
+  order         Order    @relation(fields: [orderId], references: [id])
+  /// Denormalized from order.outletId at fire time, purely so the kitchen
+  /// display's list-by-outlet query doesn't need to join through Order.
+  outletId      String   @map("outlet_id")
+  sequenceNo    Int      @map("sequence_no")
+  firedByUserId String?  @map("fired_by_user_id")
+  firedByUser   User?    @relation(fields: [firedByUserId], references: [id])
+  firedAt       DateTime @default(now()) @map("fired_at")
+
+  items     OrderItem[]
+  printJobs PrintJob[]
+
+  @@index([hotelId, outletId])
+  @@map("kot")
+}
+
+/// Per-(hotel, outlet) counter for Kot.sequenceNo, incremented atomically via
+/// the same INSERT ... ON CONFLICT ... DO UPDATE ... RETURNING pattern as
+/// InvoiceSequence. A KOT number gap or rare race-induced duplicate is a
+/// kitchen-ops annoyance, not a compliance problem like an invoice gap — but
+/// the race-safe mechanism is free to reuse, so there's no reason not to.
+model KotSequence {
+  id       String @id @default(uuid())
+  hotelId  String @map("hotel_id")
+  hotel    Hotel  @relation(fields: [hotelId], references: [id])
+  outletId String @map("outlet_id")
+  lastSeq  Int    @default(0) @map("last_seq")
+
+  @@unique([hotelId, outletId])
+  @@map("kot_sequence")
+}
+
+/// Same atomic-increment pattern as KotSequence/InvoiceSequence, for
+/// Bill.billNumber.
+model BillSequence {
+  id       String @id @default(uuid())
+  hotelId  String @map("hotel_id")
+  hotel    Hotel  @relation(fields: [hotelId], references: [id])
+  outletId String @map("outlet_id")
+  lastSeq  Int    @default(0) @map("last_seq")
+
+  @@unique([hotelId, outletId])
+  @@map("bill_sequence")
+}
+
+enum BillStatus {
+  open
+  settled
+  voided
+
+  @@map("bill_status")
+}
+
+/// One bill per order (no table-merge/bill-split-across-tables in Phase 3).
+/// Money fields are computed once via splitGst at settle time, same as
+/// Invoice in Phase 2 — never recomputed on read. postedFolioLineId is the
+/// idempotency guard for "charge to room", identical mechanism to
+/// ReservationNight.postedFolioLineId.
+model Bill {
+  id                String     @id @default(uuid())
+  hotelId           String     @map("hotel_id")
+  hotel             Hotel      @relation(fields: [hotelId], references: [id])
+  outletId          String     @map("outlet_id")
+  outlet            Outlet     @relation(fields: [outletId], references: [id])
+  orderId           String     @unique @map("order_id")
+  order             Order      @relation(fields: [orderId], references: [id])
+  billNumber        String     @map("bill_number")
+  status            BillStatus @default(open)
+  taxableAmount     Int        @default(0) @map("taxable_amount")
+  cgstAmount        Int        @default(0) @map("cgst_amount")
+  sgstAmount        Int        @default(0) @map("sgst_amount")
+  igstAmount        Int        @default(0) @map("igst_amount")
+  totalAmount       Int        @default(0) @map("total_amount")
+  postedFolioLineId String?    @unique @map("posted_folio_line_id")
+  postedFolioLine   FolioLine? @relation(fields: [postedFolioLineId], references: [id])
+  settledAt         DateTime?  @map("settled_at")
+  createdAt         DateTime   @default(now()) @map("created_at")
+
+  payments BillPayment[]
+  PrintJob PrintJob[]
+
+  @@unique([outletId, billNumber])
+  @@map("bill")
+}
+
+enum BillPaymentMethod {
+  cash
+  card
+  upi
+  room_charge
+  other
+
+  @@map("bill_payment_method")
+}
+
+model BillPayment {
+  id               String            @id @default(uuid())
+  hotelId          String            @map("hotel_id")
+  hotel            Hotel             @relation(fields: [hotelId], references: [id])
+  billId           String            @map("bill_id")
+  bill             Bill              @relation(fields: [billId], references: [id])
+  method           BillPaymentMethod
+  amountPaise      Int               @map("amount_paise")
+  recordedByUserId String?           @map("recorded_by_user_id")
+  recordedByUser   User?             @relation(fields: [recordedByUserId], references: [id])
+  createdAt        DateTime          @default(now()) @map("created_at")
+
+  @@index([hotelId, billId])
+  @@map("bill_payment")
+}
+
+enum PrinterConnectionType {
+  network
+  usb
+  virtual
+
+  @@map("printer_connection_type")
+}
+
+/// connectionConfig shape depends on connectionType: {host, port} for
+/// network, {devicePath} for usb, {} for virtual (the dev-only mock listener
+/// the print bridge talks to when no real hardware is attached yet).
+model Printer {
+  id               String                @id @default(uuid())
+  hotelId          String                @map("hotel_id")
+  hotel            Hotel                 @relation(fields: [hotelId], references: [id])
+  name             String
+  connectionType   PrinterConnectionType @map("connection_type")
+  connectionConfig Json                  @default("{}") @map("connection_config")
+  active           Boolean               @default(true)
+
+  printerRoutes     PrinterRoute[] @relation("PrinterRoutePrimary")
+  fallbackForRoutes PrinterRoute[] @relation("PrinterRouteFallback")
+  printJobs         PrintJob[]
+
+  @@map("printer")
+}
+
+/// (outlet, station) -> printer is the whole routing table. Firing a KOT
+/// with both a kitchen and a bar item creates one PrintJob per distinct
+/// station resolved here — the literal mechanism behind "bar and kitchen
+/// items print on the right printer."
+model PrinterRoute {
+  id                String   @id @default(uuid())
+  hotelId           String   @map("hotel_id")
+  hotel             Hotel    @relation(fields: [hotelId], references: [id])
+  outletId          String   @map("outlet_id")
+  outlet            Outlet   @relation(fields: [outletId], references: [id])
+  station           Station
+  printerId         String   @map("printer_id")
+  printer           Printer  @relation("PrinterRoutePrimary", fields: [printerId], references: [id])
+  fallbackPrinterId String?  @map("fallback_printer_id")
+  fallbackPrinter   Printer? @relation("PrinterRouteFallback", fields: [fallbackPrinterId], references: [id])
+
+  @@unique([outletId, station])
+  @@map("printer_route")
+}
+
+enum PrintJobStatus {
+  queued
+  claimed
+  printed
+  failed
+
+  @@map("print_job_status")
+}
+
+/// claimedAt is a lease timestamp, not a completion marker: the print bridge
+/// polls for rows that are `queued`, or `claimed` with a stale (expired)
+/// lease, so a crashed bridge process never permanently strands a job.
+/// Exactly one of kotId/billId is set per job.
+model PrintJob {
+  id        String         @id @default(uuid())
+  hotelId   String         @map("hotel_id")
+  hotel     Hotel          @relation(fields: [hotelId], references: [id])
+  kotId     String?        @map("kot_id")
+  kot       Kot?           @relation(fields: [kotId], references: [id])
+  billId    String?        @map("bill_id")
+  bill      Bill?          @relation(fields: [billId], references: [id])
+  printerId String         @map("printer_id")
+  printer   Printer        @relation(fields: [printerId], references: [id])
+  payload   String
+  status    PrintJobStatus @default(queued)
+  claimedAt DateTime?      @map("claimed_at")
+  attempts  Int            @default(0)
+  lastError String?        @map("last_error")
+  createdAt DateTime       @default(now()) @map("created_at")
+
+  @@index([hotelId, status])
+  @@map("print_job")
 }

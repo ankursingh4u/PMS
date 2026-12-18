@@ -5,10 +5,17 @@ import { useAuth } from "./lib/auth-context";
 const NAV_LINKS = [
   { to: "/today", label: "Today" },
   { to: "/guests", label: "Guests" },
+  { to: "/pos", label: "POS" },
+  { to: "/kitchen", label: "Kitchen" },
+  { to: "/captain", label: "Captain" },
   { to: "/setup/floors", label: "Floors" },
   { to: "/setup/tax-rates", label: "Tax rates" },
   { to: "/setup/room-types", label: "Room types" },
   { to: "/setup/rooms", label: "Rooms" },
+  { to: "/setup/outlets", label: "Outlets" },
+  { to: "/setup/tables", label: "Tables" },
+  { to: "/setup/menu-categories", label: "Menu categories" },
+  { to: "/setup/menu-items", label: "Menu items" },
   { to: "/setup/users", label: "Users" },
   { to: "/setup/roles", label: "Roles" },
 ];

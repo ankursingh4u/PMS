@@ -33,7 +33,7 @@ interface Folio {
   id: string;
   status: "open" | "closed";
   guest: { name: string };
-  reservation: { room: { roomNumber: string } | null; roomType: { name: string } } | null;
+  reservation: { id: string; room: { roomNumber: string } | null; roomType: { name: string } } | null;
   lines: FolioLine[];
   payments: Payment[];
   refunds: Refund[];
@@ -46,6 +46,12 @@ interface Folio {
 interface ReasonCode {
   id: string;
   label: string;
+}
+interface Bill {
+  id: string;
+  billNumber: string;
+  status: "open" | "settled" | "voided";
+  totalAmount: number;
 }
 
 export function FolioPage() {
@@ -61,6 +67,13 @@ export function FolioPage() {
     queryKey: ["resource", "/reason-codes"],
     queryFn: () => api.get("/reason-codes"),
   });
+  const reservationId = folio?.reservation?.id;
+  const { data: bills } = useQuery<Bill[]>({
+    queryKey: ["resource", "/bills", reservationId],
+    queryFn: () => api.get(`/bills?reservationId=${reservationId}`),
+    enabled: !!reservationId,
+  });
+  const openBills = (bills ?? []).filter((b) => b.status === "open");
 
   const [chargeDesc, setChargeDesc] = useState("");
   const [chargeAmount, setChargeAmount] = useState("");
@@ -312,12 +325,17 @@ export function FolioPage() {
       )}
 
       {!closed ? (
-        <Button
-          onClick={() => checkoutMutation.mutate()}
-          disabled={checkoutMutation.isPending}
-        >
-          Check out
-        </Button>
+        <>
+          {openBills.length > 0 && (
+            <p className="mb-2 text-sm text-amber-600 dark:text-amber-400">
+              Heads up: {openBills.length} restaurant bill(s) still open ({openBills.map((b) => b.billNumber).join(", ")}) —
+              settle them before the guest leaves if they haven't already paid.
+            </p>
+          )}
+          <Button onClick={() => checkoutMutation.mutate()} disabled={checkoutMutation.isPending}>
+            Check out
+          </Button>
+        </>
       ) : (
         <div className="flex items-center gap-2">
           <span className="text-sm text-muted-foreground">Checked out.</span>

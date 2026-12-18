@@ -147,6 +147,54 @@ export const guestConfig: ResourceConfig = {
   }),
 };
 
+export const outletConfig: ResourceConfig = {
+  title: "Outlets",
+  resourcePath: "/outlets",
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "code", label: "Code" },
+    { key: "active", label: "Active", render: (r) => (r.active ? "Yes" : "No") },
+  ],
+  fields: [
+    { key: "name", label: "Name", type: "text", required: true },
+    { key: "code", label: "Code", type: "text", required: true },
+    { key: "taxRateId", label: "Default tax rate", type: "select-dynamic", optionsFrom: "/tax-rates" },
+    { key: "active", label: "Active", type: "checkbox" },
+  ],
+};
+
+export const diningTableConfig: ResourceConfig = {
+  title: "Tables",
+  resourcePath: "/tables",
+  columns: [
+    { key: "label", label: "Label" },
+    { key: "outlet", label: "Outlet", render: (r) => r.outlet?.name ?? "—" },
+    { key: "seats", label: "Seats" },
+    { key: "active", label: "Active", render: (r) => (r.active ? "Yes" : "No") },
+  ],
+  fields: [
+    { key: "outletId", label: "Outlet", type: "select-dynamic", optionsFrom: "/outlets", required: true },
+    { key: "label", label: "Label", type: "text", required: true },
+    { key: "seats", label: "Seats", type: "number" },
+    { key: "active", label: "Active", type: "checkbox" },
+  ],
+};
+
+export const menuCategoryConfig: ResourceConfig = {
+  title: "Menu categories",
+  resourcePath: "/menu/categories",
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "outlet", label: "Outlet", render: (r) => r.outlet?.name ?? "—" },
+    { key: "sortOrder", label: "Order" },
+  ],
+  fields: [
+    { key: "outletId", label: "Outlet", type: "select-dynamic", optionsFrom: "/outlets", required: true },
+    { key: "name", label: "Name", type: "text", required: true },
+    { key: "sortOrder", label: "Sort order", type: "number" },
+  ],
+};
+
 export const roomConfig: ResourceConfig = {
   title: "Rooms",
   resourcePath: "/rooms",

@@ -10,7 +10,9 @@
     "test": "echo \"no tests yet\""
   },
   "dependencies": {
-    "@hotel-suite/shared": "workspace:*"
+    "@hotel-suite/shared": "workspace:*",
+    "dotenv": "^16.4.5",
+    "node-thermal-printer": "^4.4.4"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

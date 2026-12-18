@@ -59,11 +59,20 @@ export class TenantPrismaService {
     });
   }
 
-  async transaction<T>(fn: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  /**
+   * `options` passes through to Prisma's `$transaction` (e.g. a longer
+   * `timeout` for a transaction with many sequential round trips — Prisma's
+   * 5s default interactive-transaction timeout is tight against this dev
+   * setup's SSH-tunneled remote DB latency).
+   */
+  async transaction<T>(
+    fn: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { maxWait?: number; timeout?: number }
+  ): Promise<T> {
     const hotelId = this.requireHotelId();
     return prisma.$transaction(async (tx) => {
       await tx.$executeRaw`SELECT set_config('app.current_hotel_id', ${hotelId}, true)`;
       return fn(tx);
-    });
+    }, options);
   }
 }

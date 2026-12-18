@@ -21,6 +21,11 @@ export class RoomController {
     return this.rooms.board();
   }
 
+  @Get(":id/qr")
+  generateQr(@Param("id") id: string) {
+    return this.rooms.generateQr(id);
+  }
+
   @Post()
   create(@Body() dto: CreateRoomDto) {
     return this.rooms.create(dto);

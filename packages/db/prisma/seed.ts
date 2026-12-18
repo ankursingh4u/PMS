@@ -21,13 +21,19 @@ const PERMISSIONS = [
   { key: "reservation.manage", label: "Manage reservations and check-in/out", module: "reception" },
   { key: "folio.manage", label: "Manage folios, payments and refunds", module: "reception" },
   { key: "invoice.issue", label: "Issue GST invoices", module: "reception" },
+  { key: "outlet.manage", label: "Manage outlets and dining tables", module: "restaurant" },
+  { key: "menu.manage", label: "Manage menu categories, items and modifiers", module: "restaurant" },
+  { key: "pos.operate", label: "Operate the POS and captain app", module: "restaurant" },
+  { key: "pos.void", label: "Void order items and bills", module: "restaurant" },
+  { key: "kitchen.view", label: "View the kitchen display", module: "restaurant" },
+  { key: "printer.manage", label: "Manage printers and printer routes", module: "restaurant" },
 ];
 
 const SYSTEM_ROLES: { name: string; isSystem: boolean; permissionKeys: string[] }[] = [
   { name: "Owner", isSystem: true, permissionKeys: PERMISSIONS.map((p) => p.key) },
   { name: "Front Desk", isSystem: true, permissionKeys: [] },
   { name: "Cashier", isSystem: true, permissionKeys: [] },
-  { name: "Captain", isSystem: true, permissionKeys: [] },
+  { name: "Captain", isSystem: true, permissionKeys: ["pos.operate", "kitchen.view"] },
 ];
 
 interface HotelSeed {
@@ -41,6 +47,9 @@ interface HotelSeed {
   floors: string[];
   taxRates: { name: string; ratePercent: number; hsnSac: string }[];
   roomTypes: { name: string; code: string; basePrice: number }[];
+  outlet: { name: string; code: string };
+  /** Distinct per hotel so both hotels' virtual printers could run concurrently without a port clash. */
+  printerPorts: { kitchen: number; bar: number };
 }
 
 const HOTELS: HotelSeed[] = [
@@ -55,6 +64,8 @@ const HOTELS: HotelSeed[] = [
     floors: ["Ground", "First", "Second"],
     taxRates: [{ name: "GST 12%", ratePercent: 12, hsnSac: "996311" }],
     roomTypes: [{ name: "Deluxe", code: "DLX", basePrice: 350000 }],
+    outlet: { name: "Sunrise Restaurant", code: "REST" },
+    printerPorts: { kitchen: 9101, bar: 9102 },
   },
   {
     name: "Moonlight Hotel",
@@ -67,6 +78,8 @@ const HOTELS: HotelSeed[] = [
     floors: ["Ground", "First"],
     taxRates: [{ name: "GST 18%", ratePercent: 18, hsnSac: "996311" }],
     roomTypes: [{ name: "Standard", code: "STD", basePrice: 250000 }],
+    outlet: { name: "Moonlight Restaurant", code: "REST" },
+    printerPorts: { kitchen: 9201, bar: 9202 },
   },
 ];
 
@@ -217,6 +230,101 @@ async function main() {
         });
       }
     }
+
+    const outlet = await prisma.outlet.upsert({
+      where: { hotelId_code: { hotelId: hotel.id, code: hotelSeed.outlet.code } },
+      update: {},
+      create: {
+        hotelId: hotel.id,
+        name: hotelSeed.outlet.name,
+        code: hotelSeed.outlet.code,
+        taxRateId: taxRateIds[0],
+      },
+    });
+
+    for (const label of ["T1", "T2"]) {
+      await prisma.diningTable.upsert({
+        where: { outletId_label: { outletId: outlet.id, label } },
+        update: {},
+        create: { hotelId: hotel.id, outletId: outlet.id, label, seats: 4 },
+      });
+    }
+
+    const foodCategory = await prisma.menuCategory.upsert({
+      where: { outletId_name: { outletId: outlet.id, name: "Food" } },
+      update: {},
+      create: { hotelId: hotel.id, outletId: outlet.id, name: "Food", sortOrder: 0 },
+    });
+    const drinksCategory = await prisma.menuCategory.upsert({
+      where: { outletId_name: { outletId: outlet.id, name: "Drinks" } },
+      update: {},
+      create: { hotelId: hotel.id, outletId: outlet.id, name: "Drinks", sortOrder: 1 },
+    });
+
+    await prisma.menuItem.upsert({
+      where: { id: `${outlet.id}-veg-soup` },
+      update: {},
+      create: {
+        id: `${outlet.id}-veg-soup`,
+        hotelId: hotel.id,
+        outletId: outlet.id,
+        categoryId: foodCategory.id,
+        name: "Veg Soup",
+        pricePaise: 20000,
+        taxRateId: taxRateIds[0],
+        station: "kitchen",
+      },
+    });
+    await prisma.menuItem.upsert({
+      where: { id: `${outlet.id}-mojito` },
+      update: {},
+      create: {
+        id: `${outlet.id}-mojito`,
+        hotelId: hotel.id,
+        outletId: outlet.id,
+        categoryId: drinksCategory.id,
+        name: "Mojito",
+        pricePaise: 30000,
+        taxRateId: taxRateIds[0],
+        station: "bar",
+      },
+    });
+
+    const kitchenConnectionConfig = { host: "127.0.0.1", port: hotelSeed.printerPorts.kitchen };
+    const kitchenPrinter = await prisma.printer.upsert({
+      where: { id: `${hotel.id}-kitchen-printer` },
+      update: { connectionConfig: kitchenConnectionConfig },
+      create: {
+        id: `${hotel.id}-kitchen-printer`,
+        hotelId: hotel.id,
+        name: "Kitchen Printer",
+        connectionType: "virtual",
+        connectionConfig: kitchenConnectionConfig,
+      },
+    });
+    const barConnectionConfig = { host: "127.0.0.1", port: hotelSeed.printerPorts.bar };
+    const barPrinter = await prisma.printer.upsert({
+      where: { id: `${hotel.id}-bar-printer` },
+      update: { connectionConfig: barConnectionConfig },
+      create: {
+        id: `${hotel.id}-bar-printer`,
+        hotelId: hotel.id,
+        name: "Bar Printer",
+        connectionType: "virtual",
+        connectionConfig: barConnectionConfig,
+      },
+    });
+
+    await prisma.printerRoute.upsert({
+      where: { outletId_station: { outletId: outlet.id, station: "kitchen" } },
+      update: {},
+      create: { hotelId: hotel.id, outletId: outlet.id, station: "kitchen", printerId: kitchenPrinter.id },
+    });
+    await prisma.printerRoute.upsert({
+      where: { outletId_station: { outletId: outlet.id, station: "bar" } },
+      update: {},
+      create: { hotelId: hotel.id, outletId: outlet.id, station: "bar", printerId: barPrinter.id },
+    });
 
     console.log(`  owner login: ${hotelSeed.owner.email} / ${hotelSeed.owner.password}`);
     console.log(`  captain PIN login: ${hotelSeed.captain.name} / ${hotelSeed.captain.pin}`);

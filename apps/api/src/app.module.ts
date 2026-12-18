@@ -19,6 +19,14 @@ import { ReservationModule } from "./reservations/reservation.module";
 import { FolioModule } from "./folios/folio.module";
 import { InvoiceModule } from "./invoices/invoice.module";
 import { ReasonCodeModule } from "./reason-codes/reason-code.module";
+import { OutletModule } from "./outlets/outlet.module";
+import { MenuModule } from "./menu/menu.module";
+import { OrderModule } from "./orders/order.module";
+import { KotModule } from "./kots/kot.module";
+import { BillModule } from "./bills/bill.module";
+import { PrinterModule } from "./printers/printer.module";
+import { QrTokenModule } from "./qr/qr-token.module";
+import { PublicOrderModule } from "./public/public-order.module";
 
 @Module({
   imports: [
@@ -38,6 +46,14 @@ import { ReasonCodeModule } from "./reason-codes/reason-code.module";
     FolioModule,
     InvoiceModule,
     ReasonCodeModule,
+    OutletModule,
+    MenuModule,
+    OrderModule,
+    KotModule,
+    BillModule,
+    PrinterModule,
+    QrTokenModule,
+    PublicOrderModule,
   ],
   providers: [
     // Order matters: tenant resolved -> token checked against it -> permission grants loaded.
