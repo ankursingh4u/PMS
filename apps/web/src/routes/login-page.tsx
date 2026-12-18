@@ -17,7 +17,7 @@ export function LoginPage() {
     setSubmitting(true);
     try {
       await login(email, password);
-      navigate("/setup/floors");
+      navigate("/today");
     } catch (err) {
       setError((err as Error).message);
     } finally {

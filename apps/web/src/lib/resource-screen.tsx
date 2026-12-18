@@ -192,9 +192,11 @@ export function ResourceScreen({ config }: { config: ResourceConfig }) {
                     <Button variant="ghost" size="sm" onClick={() => openEdit(row)}>
                       Edit
                     </Button>
-                    <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(row.id)}>
-                      Delete
-                    </Button>
+                    {!config.hideDelete && (
+                      <Button variant="ghost" size="sm" onClick={() => deleteMutation.mutate(row.id)}>
+                        Delete
+                      </Button>
+                    )}
                   </td>
                 </tr>
               ))}

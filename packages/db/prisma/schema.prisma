@@ -22,16 +22,38 @@ model Hotel {
   subdomain String   @unique
   createdAt DateTime @default(now()) @map("created_at")
 
-  users           User[]
-  roles           Role[]
-  rolePermissions RolePermission[]
-  userRoles       UserRole[]
-  reasonCodes     ReasonCode[]
-  floors          Floor[]
-  taxRates        TaxRate[]
-  roomTypes       RoomType[]
-  rooms           Room[]
-  activityLogs    ActivityLog[]
+  /// GST registration number. Required before issuing a GST invoice (a legal
+  /// document must show the supplier's GSTIN) — enforced at issue time, not
+  /// here, so setup order doesn't block earlier Phase 1 work.
+  gstin         String? @map("gstin")
+  /// e.g. "27" for Maharashtra — printed as "place of supply" on invoices.
+  /// Same enforcement timing as gstin.
+  stateCode     String? @map("state_code")
+  /// Invoice number prefix (e.g. "TAJ"). Falls back to the uppercased
+  /// subdomain if unset — less critical than gstin/stateCode, so no hard gate.
+  invoicePrefix String? @map("invoice_prefix")
+
+  users             User[]
+  roles             Role[]
+  rolePermissions   RolePermission[]
+  userRoles         UserRole[]
+  reasonCodes       ReasonCode[]
+  floors            Floor[]
+  taxRates          TaxRate[]
+  roomTypes         RoomType[]
+  rooms             Room[]
+  activityLogs      ActivityLog[]
+  guests            Guest[]
+  reservations      Reservation[]
+  reservationNights ReservationNight[]
+  stayOccupants     StayOccupant[]
+  folios            Folio[]
+  folioLines        FolioLine[]
+  payments          Payment[]
+  refunds           Refund[]
+  invoices          Invoice[]
+  creditNotes       CreditNote[]
+  invoiceSequences  InvoiceSequence[]
 
   @@map("hotel")
 }
@@ -52,8 +74,13 @@ model User {
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
 
-  userRoles    UserRole[]
-  activityLogs ActivityLog[]
+  userRoles          UserRole[]
+  activityLogs       ActivityLog[]
+  postedFolioLines   FolioLine[]
+  recordedPayments   Payment[]
+  recordedRefunds    Refund[]
+  createdInvoices    Invoice[]
+  createdCreditNotes CreditNote[]
 
   @@unique([hotelId, email])
   @@map("user")
@@ -131,6 +158,10 @@ model ReasonCode {
   label   String
   module  String
 
+  folioLines  FolioLine[]
+  refunds     Refund[]
+  creditNotes CreditNote[]
+
   @@unique([hotelId, code])
   @@map("reason_code")
 }
@@ -179,7 +210,9 @@ model RoomType {
   taxRateId       String?  @map("tax_rate_id")
   taxRate         TaxRate? @relation(fields: [taxRateId], references: [id])
 
-  rooms Room[]
+  rooms             Room[]
+  reservations      Reservation[]
+  reservationNights ReservationNight[]
 
   @@unique([hotelId, code])
   @@map("room_type")
@@ -206,6 +239,8 @@ model Room {
   housekeepingStatus HousekeepingStatus @default(vacant_clean) @map("housekeeping_status")
   notes              String?
 
+  reservations Reservation[]
+
   @@unique([hotelId, roomNumber])
   @@map("room")
 }
@@ -228,4 +263,331 @@ model ActivityLog {
 
   @@index([hotelId, entityType, entityId])
   @@map("activity_log")
+}
+
+// -----------------------------------------------------------------------------
+// Phase 2: reception and room billing
+// -----------------------------------------------------------------------------
+
+enum GuestIdType {
+  aadhaar
+  passport
+  voter_id
+  driving_license
+  other
+
+  @@map("guest_id_type")
+}
+
+/// idNumber is masked to its last 4 characters in every list/read response
+/// except a single-record view behind the guest.view_full_id permission —
+/// this is sensitive PII (Aadhaar numbers especially), not just a display nicety.
+model Guest {
+  id          String       @id @default(uuid())
+  hotelId     String       @map("hotel_id")
+  hotel       Hotel        @relation(fields: [hotelId], references: [id])
+  name        String
+  phone       String?
+  email       String?
+  idType      GuestIdType? @map("id_type")
+  idNumber    String?      @map("id_number")
+  idExpiry    DateTime?    @map("id_expiry") @db.Date
+  nationality String?
+  address     String?
+  createdAt   DateTime     @default(now()) @map("created_at")
+
+  reservations  Reservation[]
+  stayOccupants StayOccupant[]
+  folios        Folio[]
+
+  @@index([hotelId])
+  @@map("guest")
+}
+
+enum ReservationStatus {
+  enquiry
+  confirmed
+  checked_in
+  checked_out
+  cancelled
+  no_show
+
+  @@map("reservation_status")
+}
+
+model Reservation {
+  id         String            @id @default(uuid())
+  hotelId    String            @map("hotel_id")
+  hotel      Hotel             @relation(fields: [hotelId], references: [id])
+  guestId    String            @map("guest_id")
+  guest      Guest             @relation(fields: [guestId], references: [id])
+  roomTypeId String            @map("room_type_id")
+  roomType   RoomType          @relation(fields: [roomTypeId], references: [id])
+  roomId     String?           @map("room_id")
+  room       Room?             @relation(fields: [roomId], references: [id])
+  checkIn    DateTime          @map("check_in") @db.Date
+  checkOut   DateTime          @map("check_out") @db.Date
+  status     ReservationStatus @default(enquiry)
+  adults     Int               @default(1)
+  children   Int               @default(0)
+  createdAt  DateTime          @default(now()) @map("created_at")
+  updatedAt  DateTime          @updatedAt @map("updated_at")
+
+  nights    ReservationNight[]
+  occupants StayOccupant[]
+  folio     Folio?
+
+  @@index([hotelId, roomId, checkIn, checkOut])
+  @@map("reservation")
+}
+
+/// One row per night, snapshotted at booking time (both rate and tax %, so
+/// later RoomType/TaxRate edits never retroactively change an existing
+/// booking). postedFolioLineId makes checkout's posting idempotent per night
+/// and is also the hook a future night-audit job (Phase 4) would use to post
+/// per business day instead of all-at-once-at-checkout.
+model ReservationNight {
+  id                     String      @id @default(uuid())
+  hotelId                String      @map("hotel_id")
+  hotel                  Hotel       @relation(fields: [hotelId], references: [id])
+  reservationId          String      @map("reservation_id")
+  reservation            Reservation @relation(fields: [reservationId], references: [id])
+  roomTypeId             String      @map("room_type_id")
+  roomType               RoomType    @relation(fields: [roomTypeId], references: [id])
+  stayDate               DateTime    @map("stay_date") @db.Date
+  ratePaise              Int         @map("rate_paise")
+  taxRatePercentSnapshot Decimal?    @map("tax_rate_percent_snapshot") @db.Decimal(5, 2)
+  postedFolioLineId      String?     @unique @map("posted_folio_line_id")
+  postedFolioLine        FolioLine?  @relation(fields: [postedFolioLineId], references: [id])
+
+  @@unique([reservationId, stayDate])
+  @@map("reservation_night")
+}
+
+/// A co-occupant sharing a room. Doesn't need a full Guest record — name/ID
+/// fields live directly here, matching the spec's "ID capture per guest" note
+/// for Form C without over-building a separate guest profile per occupant.
+model StayOccupant {
+  id            String       @id @default(uuid())
+  hotelId       String       @map("hotel_id")
+  hotel         Hotel        @relation(fields: [hotelId], references: [id])
+  reservationId String       @map("reservation_id")
+  reservation   Reservation  @relation(fields: [reservationId], references: [id])
+  guestId       String?      @map("guest_id")
+  guest         Guest?       @relation(fields: [guestId], references: [id])
+  name          String
+  idType        GuestIdType? @map("id_type")
+  idNumber      String?      @map("id_number")
+  idExpiry      DateTime?    @map("id_expiry") @db.Date
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  @@map("stay_occupant")
+}
+
+enum FolioStatus {
+  open
+  closed
+
+  @@map("folio_status")
+}
+
+/// Guest-pays-only for Phase 2 — no company/split billing (deferred to the
+/// Accounts phase, which is where docs/spec.md actually places company_account).
+model Folio {
+  id            String       @id @default(uuid())
+  hotelId       String       @map("hotel_id")
+  hotel         Hotel        @relation(fields: [hotelId], references: [id])
+  reservationId String?      @unique @map("reservation_id")
+  reservation   Reservation? @relation(fields: [reservationId], references: [id])
+  guestId       String       @map("guest_id")
+  guest         Guest        @relation(fields: [guestId], references: [id])
+  status        FolioStatus  @default(open)
+  closedAt      DateTime?    @map("closed_at")
+  createdAt     DateTime     @default(now()) @map("created_at")
+
+  lines    FolioLine[]
+  payments Payment[]
+  refunds  Refund[]
+  invoices Invoice[]
+
+  @@map("folio")
+}
+
+enum FolioLineType {
+  charge
+  discount
+  reversal
+
+  @@map("folio_line_type")
+}
+
+/// Never edited or deleted once posted — a mistake is a `reversal` line with
+/// a reason, referencing the original via reversalOf. Balance is always
+/// SUM(grossAmount) over a folio's lines, never a cached/stored total.
+model FolioLine {
+  id             String        @id @default(uuid())
+  hotelId        String        @map("hotel_id")
+  hotel          Hotel         @relation(fields: [hotelId], references: [id])
+  folioId        String        @map("folio_id")
+  folio          Folio         @relation(fields: [folioId], references: [id])
+  lineType       FolioLineType @map("line_type")
+  chargeCategory String        @map("charge_category")
+  description    String
+  taxableAmount  Int           @map("taxable_amount")
+  taxRatePercent Decimal?      @map("tax_rate_percent") @db.Decimal(5, 2)
+  cgstAmount     Int           @default(0) @map("cgst_amount")
+  sgstAmount     Int           @default(0) @map("sgst_amount")
+  igstAmount     Int           @default(0) @map("igst_amount")
+  grossAmount    Int           @map("gross_amount")
+  reasonCodeId   String?       @map("reason_code_id")
+  reasonCode     ReasonCode?   @relation(fields: [reasonCodeId], references: [id])
+  reasonNote     String?       @map("reason_note")
+  reversalOfId   String?       @unique @map("reversal_of_id")
+  reversalOf     FolioLine?    @relation("FolioLineReversal", fields: [reversalOfId], references: [id])
+  reversals      FolioLine[]   @relation("FolioLineReversal")
+  postedByUserId String?       @map("posted_by_user_id")
+  postedByUser   User?         @relation(fields: [postedByUserId], references: [id])
+  createdAt      DateTime      @default(now()) @map("created_at")
+
+  reservationNights ReservationNight[]
+  creditNotes       CreditNote[]
+
+  @@index([hotelId, folioId])
+  @@map("folio_line")
+}
+
+enum PaymentMethod {
+  cash
+  card
+  upi
+  other
+
+  @@map("payment_method")
+}
+
+/// Manual entry only for Phase 2 (no Razorpay yet) — final the moment staff
+/// records it, no pending/captured workflow to model.
+model Payment {
+  id               String        @id @default(uuid())
+  hotelId          String        @map("hotel_id")
+  hotel            Hotel         @relation(fields: [hotelId], references: [id])
+  folioId          String        @map("folio_id")
+  folio            Folio         @relation(fields: [folioId], references: [id])
+  amountPaise      Int           @map("amount_paise")
+  method           PaymentMethod
+  reference        String?
+  recordedByUserId String?       @map("recorded_by_user_id")
+  recordedByUser   User?         @relation(fields: [recordedByUserId], references: [id])
+  createdAt        DateTime      @default(now()) @map("created_at")
+
+  refunds Refund[]
+
+  @@index([hotelId, folioId])
+  @@map("payment")
+}
+
+model Refund {
+  id               String     @id @default(uuid())
+  hotelId          String     @map("hotel_id")
+  hotel            Hotel      @relation(fields: [hotelId], references: [id])
+  folioId          String     @map("folio_id")
+  folio            Folio      @relation(fields: [folioId], references: [id])
+  paymentId        String?    @map("payment_id")
+  payment          Payment?   @relation(fields: [paymentId], references: [id])
+  amountPaise      Int        @map("amount_paise")
+  reasonCodeId     String     @map("reason_code_id")
+  reasonCode       ReasonCode @relation(fields: [reasonCodeId], references: [id])
+  reasonNote       String?    @map("reason_note")
+  recordedByUserId String?    @map("recorded_by_user_id")
+  recordedByUser   User?      @relation(fields: [recordedByUserId], references: [id])
+  createdAt        DateTime   @default(now()) @map("created_at")
+
+  @@index([hotelId, folioId])
+  @@map("refund")
+}
+
+enum SequenceKind {
+  invoice
+  credit_note
+
+  @@map("sequence_kind")
+}
+
+/// A dedicated counter row per (hotel, document kind, financial year) — never
+/// derived by scanning Invoice/CreditNote. Incremented via a single atomic
+/// INSERT ... ON CONFLICT ... DO UPDATE ... RETURNING inside the same
+/// transaction as the document it numbers, so a crash mid-issue can't burn a
+/// number with no document ever created (a gap in a GST-compliant series is a
+/// compliance problem, not just a bug).
+model InvoiceSequence {
+  id            String       @id @default(uuid())
+  hotelId       String       @map("hotel_id")
+  hotel         Hotel        @relation(fields: [hotelId], references: [id])
+  kind          SequenceKind
+  financialYear String       @map("financial_year")
+  lastSeq       Int          @default(0) @map("last_seq")
+
+  @@unique([hotelId, kind, financialYear])
+  @@map("invoice_sequence")
+}
+
+/// Issuing an invoice closes its folio (see Folio.status) — further
+/// corrections become a CreditNote against this invoice, not a new
+/// folio_line reversal on a folio that's supposed to be frozen. Money/guest
+/// fields are frozen snapshots: a legal document must never change after issue.
+model Invoice {
+  id              String   @id @default(uuid())
+  hotelId         String   @map("hotel_id")
+  hotel           Hotel    @relation(fields: [hotelId], references: [id])
+  folioId         String   @map("folio_id")
+  folio           Folio    @relation(fields: [folioId], references: [id])
+  invoiceNumber   String   @map("invoice_number")
+  financialYear   String   @map("financial_year")
+  sequenceNo      Int      @map("sequence_no")
+  issuedAt        DateTime @default(now()) @map("issued_at")
+  guestName       String   @map("guest_name")
+  guestGstin      String?  @map("guest_gstin")
+  placeOfSupply   String   @map("place_of_supply")
+  taxableAmount   Int      @map("taxable_amount")
+  cgstAmount      Int      @map("cgst_amount")
+  sgstAmount      Int      @map("sgst_amount")
+  igstAmount      Int      @map("igst_amount")
+  totalAmount     Int      @map("total_amount")
+  createdByUserId String?  @map("created_by_user_id")
+  createdByUser   User?    @relation(fields: [createdByUserId], references: [id])
+
+  creditNotes CreditNote[]
+
+  @@unique([hotelId, invoiceNumber])
+  @@map("invoice")
+}
+
+/// One row per correction event (header totals + mandatory reason), not a
+/// line-item child table — multiple distinct corrections are multiple
+/// CreditNote rows, each its own compliant document, matching real practice.
+model CreditNote {
+  id               String     @id @default(uuid())
+  hotelId          String     @map("hotel_id")
+  hotel            Hotel      @relation(fields: [hotelId], references: [id])
+  invoiceId        String     @map("invoice_id")
+  invoice          Invoice    @relation(fields: [invoiceId], references: [id])
+  folioLineId      String?    @map("folio_line_id")
+  folioLine        FolioLine? @relation(fields: [folioLineId], references: [id])
+  creditNoteNumber String     @map("credit_note_number")
+  financialYear    String     @map("financial_year")
+  sequenceNo       Int        @map("sequence_no")
+  issuedAt         DateTime   @default(now()) @map("issued_at")
+  reasonCodeId     String     @map("reason_code_id")
+  reasonCode       ReasonCode @relation(fields: [reasonCodeId], references: [id])
+  reasonNote       String?    @map("reason_note")
+  taxableAmount    Int        @map("taxable_amount")
+  cgstAmount       Int        @map("cgst_amount")
+  sgstAmount       Int        @map("sgst_amount")
+  igstAmount       Int        @map("igst_amount")
+  totalAmount      Int        @map("total_amount")
+  createdByUserId  String?    @map("created_by_user_id")
+  createdByUser    User?      @relation(fields: [createdByUserId], references: [id])
+
+  @@unique([hotelId, creditNoteNumber])
+  @@map("credit_note")
 }

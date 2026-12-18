@@ -32,4 +32,6 @@ export interface ResourceConfig {
   fields: FieldConfig[];
   /** Maps a fetched row (which may nest relations) into flat initial form values for editing. */
   toFormValues?: (row: any) => Record<string, any>;
+  /** Hide the Delete action — for resources with no safe delete endpoint (e.g. referenced elsewhere). */
+  hideDelete?: boolean;
 }

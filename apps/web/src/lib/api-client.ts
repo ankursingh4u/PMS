@@ -72,4 +72,14 @@ export const api = {
   patch: (path: string, body?: unknown) =>
     request(path, { method: "PATCH", body: body !== undefined ? JSON.stringify(body) : undefined }),
   delete: (path: string) => request(path, { method: "DELETE" }),
+  /** For binary responses (e.g. the invoice PDF) — request() always JSON-parses the body. */
+  async getBlob(path: string): Promise<Blob> {
+    const { accessToken } = getTokens();
+    const headers = new Headers();
+    headers.set("X-Tenant-Subdomain", getTenant());
+    if (accessToken) headers.set("Authorization", `Bearer ${accessToken}`);
+    const res = await fetch(`/api${path}`, { headers });
+    if (!res.ok) throw new Error(`Request failed: ${res.status}`);
+    return res.blob();
+  },
 };

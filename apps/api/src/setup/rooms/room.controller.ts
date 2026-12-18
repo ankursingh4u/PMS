@@ -14,6 +14,13 @@ export class RoomController {
     return this.rooms.list();
   }
 
+  /** Reception's Today screen — a different concern than room setup, so a different permission. */
+  @Get("board")
+  @RequirePermission("reservation.manage")
+  board() {
+    return this.rooms.board();
+  }
+
   @Post()
   create(@Body() dto: CreateRoomDto) {
     return this.rooms.create(dto);

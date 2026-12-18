@@ -29,7 +29,7 @@ export function PinLoginPage() {
     setSubmitting(true);
     try {
       await pinLogin(selected.id, pin);
-      navigate("/setup/floors");
+      navigate("/today");
     } catch (err) {
       setError((err as Error).message);
       setPin("");

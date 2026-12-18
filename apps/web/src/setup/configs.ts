@@ -111,6 +111,42 @@ export const roleConfig: ResourceConfig = {
   }),
 };
 
+/**
+ * ID capture at creation time happens in the check-in flow's own form (see
+ * routes/check-in-page.tsx), not here. This screen is for ongoing guest
+ * management (search/edit contact details) and deliberately excludes
+ * idNumber from its editable fields: the API always returns it masked
+ * (last 4 digits only), so pre-filling an edit form with that masked value
+ * and saving unchanged would overwrite the real ID with dots. idType/idNumber
+ * are shown as read-only display columns, never as form inputs.
+ */
+export const guestConfig: ResourceConfig = {
+  title: "Guests",
+  resourcePath: "/guests",
+  hideDelete: true,
+  columns: [
+    { key: "name", label: "Name" },
+    { key: "phone", label: "Phone" },
+    { key: "email", label: "Email" },
+    { key: "idType", label: "ID type", render: (r) => r.idType ?? "—" },
+    { key: "idNumber", label: "ID number", render: (r) => r.idNumber ?? "—" },
+  ],
+  fields: [
+    { key: "name", label: "Name", type: "text", required: true },
+    { key: "phone", label: "Phone", type: "text" },
+    { key: "email", label: "Email", type: "text" },
+    { key: "nationality", label: "Nationality", type: "text" },
+    { key: "address", label: "Address", type: "text" },
+  ],
+  toFormValues: (row) => ({
+    name: row.name,
+    phone: row.phone,
+    email: row.email,
+    nationality: row.nationality,
+    address: row.address,
+  }),
+};
+
 export const roomConfig: ResourceConfig = {
   title: "Rooms",
   resourcePath: "/rooms",

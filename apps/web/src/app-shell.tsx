@@ -3,6 +3,8 @@ import { Button, ThemeToggle } from "@hotel-suite/ui";
 import { useAuth } from "./lib/auth-context";
 
 const NAV_LINKS = [
+  { to: "/today", label: "Today" },
+  { to: "/guests", label: "Guests" },
   { to: "/setup/floors", label: "Floors" },
   { to: "/setup/tax-rates", label: "Tax rates" },
   { to: "/setup/room-types", label: "Room types" },

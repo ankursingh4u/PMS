@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { BadRequestException, Injectable, NotFoundException } from "@nestjs/common";
 import * as bcrypt from "bcryptjs";
 import { TenantPrismaService } from "../tenant/tenant-prisma.service";
 import { ActivityLogService } from "../activity-log/activity-log.service";
@@ -93,6 +93,17 @@ export class UserService {
   }
 
   private async setRoles(userId: string, roleIds: string[]) {
+    if (roleIds.length) {
+      // Postgres validates FK integrity with elevated privilege, bypassing
+      // RLS — so a cross-tenant roleId would otherwise insert successfully.
+      // Confirming the count matches is what actually enforces "these roles
+      // belong to this hotel" here.
+      const owned = await this.db.client.role.findMany({ where: { id: { in: roleIds } } });
+      if (owned.length !== roleIds.length) {
+        throw new BadRequestException("One or more roles were not found");
+      }
+    }
+
     await this.db.client.userRole.deleteMany({ where: { userId } });
     if (roleIds.length) {
       // hotelId is injected per-row by TenantPrismaService's extension at runtime.

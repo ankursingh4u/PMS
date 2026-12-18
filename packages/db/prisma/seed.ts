@@ -16,6 +16,11 @@ const PERMISSIONS = [
   { key: "room.manage", label: "Manage rooms", module: "setup" },
   { key: "user.manage", label: "Manage users", module: "setup" },
   { key: "role.manage", label: "Manage roles", module: "setup" },
+  { key: "guest.manage", label: "Manage guests", module: "reception" },
+  { key: "guest.view_full_id", label: "View full guest ID numbers", module: "reception" },
+  { key: "reservation.manage", label: "Manage reservations and check-in/out", module: "reception" },
+  { key: "folio.manage", label: "Manage folios, payments and refunds", module: "reception" },
+  { key: "invoice.issue", label: "Issue GST invoices", module: "reception" },
 ];
 
 const SYSTEM_ROLES: { name: string; isSystem: boolean; permissionKeys: string[] }[] = [
@@ -28,6 +33,9 @@ const SYSTEM_ROLES: { name: string; isSystem: boolean; permissionKeys: string[] 
 interface HotelSeed {
   name: string;
   subdomain: string;
+  gstin: string;
+  stateCode: string;
+  invoicePrefix: string;
   owner: { name: string; email: string; password: string };
   captain: { name: string; pin: string };
   floors: string[];
@@ -39,6 +47,9 @@ const HOTELS: HotelSeed[] = [
   {
     name: "Sunrise Hotel",
     subdomain: "sunrise",
+    gstin: "27AAAAA0000A1Z5",
+    stateCode: "27",
+    invoicePrefix: "SUN",
     owner: { name: "Asha Rao", email: "owner@sunrise.test", password: "password123" },
     captain: { name: "Vikram", pin: "1234" },
     floors: ["Ground", "First", "Second"],
@@ -48,6 +59,9 @@ const HOTELS: HotelSeed[] = [
   {
     name: "Moonlight Hotel",
     subdomain: "moonlight",
+    gstin: "29BBBBB1111B2Z6",
+    stateCode: "29",
+    invoicePrefix: "MON",
     owner: { name: "Kiran Shah", email: "owner@moonlight.test", password: "password123" },
     captain: { name: "Rahul", pin: "4321" },
     floors: ["Ground", "First"],
@@ -73,8 +87,18 @@ async function main() {
 
     const hotel = await prisma.hotel.upsert({
       where: { subdomain: hotelSeed.subdomain },
-      update: {},
-      create: { name: hotelSeed.name, subdomain: hotelSeed.subdomain },
+      update: {
+        gstin: hotelSeed.gstin,
+        stateCode: hotelSeed.stateCode,
+        invoicePrefix: hotelSeed.invoicePrefix,
+      },
+      create: {
+        name: hotelSeed.name,
+        subdomain: hotelSeed.subdomain,
+        gstin: hotelSeed.gstin,
+        stateCode: hotelSeed.stateCode,
+        invoicePrefix: hotelSeed.invoicePrefix,
+      },
     });
 
     const roleByName = new Map<string, string>();
@@ -131,6 +155,20 @@ async function main() {
       update: {},
       create: { hotelId: hotel.id, userId: captainUser.id, roleId: captainRoleId },
     });
+
+    const REASON_CODES = [
+      { code: "GUEST_REQUEST", label: "Guest request", module: "folio" },
+      { code: "BILLING_ERROR", label: "Billing error", module: "folio" },
+      { code: "GOODWILL", label: "Goodwill gesture", module: "folio" },
+      { code: "DUPLICATE_CHARGE", label: "Duplicate charge", module: "folio" },
+    ];
+    for (const rc of REASON_CODES) {
+      await prisma.reasonCode.upsert({
+        where: { hotelId_code: { hotelId: hotel.id, code: rc.code } },
+        update: {},
+        create: { hotelId: hotel.id, code: rc.code, label: rc.label, module: rc.module },
+      });
+    }
 
     const floorIds: string[] = [];
     for (const [index, floorName] of hotelSeed.floors.entries()) {

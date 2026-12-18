@@ -14,6 +14,11 @@ import { RoomTypeModule } from "./setup/room-types/room-type.module";
 import { RoomModule } from "./setup/rooms/room.module";
 import { UserModule } from "./users/user.module";
 import { RoleModule } from "./roles/role.module";
+import { GuestModule } from "./guests/guest.module";
+import { ReservationModule } from "./reservations/reservation.module";
+import { FolioModule } from "./folios/folio.module";
+import { InvoiceModule } from "./invoices/invoice.module";
+import { ReasonCodeModule } from "./reason-codes/reason-code.module";
 
 @Module({
   imports: [
@@ -28,6 +33,11 @@ import { RoleModule } from "./roles/role.module";
     RoomModule,
     UserModule,
     RoleModule,
+    GuestModule,
+    ReservationModule,
+    FolioModule,
+    InvoiceModule,
+    ReasonCodeModule,
   ],
   providers: [
     // Order matters: tenant resolved -> token checked against it -> permission grants loaded.
